@@ -101,7 +101,8 @@ class TursoConnectionWrapper:
         return TursoCursorWrapper(self._conn.cursor())
 
     def execute(self, sql, params=()):
-        return self.cursor().execute(sql, params)
+        cur = self.cursor()
+        return cur.execute(sql, params)
 
     def commit(self):
         self._conn.commit()
@@ -127,8 +128,9 @@ def leer_df(sql, conn, params=()):
     return pd.DataFrame([dict(r) for r in rows], columns=cols)
 
 # ==============================================================================
-# BASE DE DATOS Y MIGRACION AUTOMATICA
+# BASE DE DATOS Y MIGRACION AUTOMATICA (CACHEADA PARA MAXIMA VELOCIDAD)
 # ==============================================================================
+@st.cache_resource
 def init_db():
     conn = get_conn()
     cur = conn.cursor()
@@ -306,7 +308,9 @@ def init_db():
 
     conn.commit()
     conn.close()
+    return True
 
+@st.cache_data(ttl=120)
 def get_config():
     conn = get_conn()
     row = conn.execute("SELECT * FROM configuracion LIMIT 1").fetchone()
@@ -323,7 +327,7 @@ def consultar_tasa_bcv_online():
     ]
     for url in urls:
         try:
-            resp = requests.get(url, timeout=10)
+            resp = requests.get(url, timeout=8)
             if resp.status_code == 200:
                 data = resp.json()
                 if isinstance(data, dict):
@@ -338,11 +342,12 @@ def consultar_tasa_bcv_online():
 def guardar_tasa_bcv(nueva_tasa, fuente="Manual"):
     conn = get_conn()
     cur = conn.cursor()
-    fecha_hoy = datetime.now().strftime("%d%m%Y %H:%M")
+    fecha_hoy = datetime.now().strftime("%Y-%m-%d %H:%M")
     cur.execute("UPDATE configuracion SET tasa_bcv = ?, fecha_tasa_bcv = ?", (float(nueva_tasa), fecha_hoy))
     cur.execute("INSERT INTO historial_tasas (fecha, tasa, fuente) VALUES (?, ?, ?)", (fecha_hoy, float(nueva_tasa), fuente))
     conn.commit()
     conn.close()
+    get_config.clear()
 
 # ==============================================================================
 # RECALCULO DE SALDOS Y DEUDA HISTORICA
@@ -444,7 +449,7 @@ def generar_recibo_pdf(pago_dict, usuario_dict, cfg):
     c.setFont("Helvetica-Oblique", 9)
     c.setFillColor(colors.dimgray)
     c.drawString(50, y, "Este documento sirve como constancia oficial de recepcion y aprobacion de pago.")
-    c.drawString(50, y - 14, f"Emitido el {datetime.now().strftime('%d%m%Y %H:%M')}")
+    c.drawString(50, y - 14, f"Emitido el {datetime.now().strftime('%Y-%m-%d %H:%M')}")
 
     c.showPage()
     c.save()
@@ -512,7 +517,7 @@ def procesar_aprobacion_pago(pago_id, cfg):
         return False, "Usuario no encontrado."
 
     recibo_num = pago["numero_recibo"] or f"REC-{pago_id:05d}"
-    fecha_rev = datetime.now().strftime("%d%m%Y %H:%M")
+    fecha_rev = datetime.now().strftime("%Y-%m-%d %H:%M")
 
     cur.execute("""
         UPDATE pagos
@@ -534,22 +539,22 @@ def procesar_aprobacion_pago(pago_id, cfg):
     recalcular_saldo_usuario(usr_dict["id"])
 
     pdf_bytes = generar_recibo_pdf(pago_act, usr_dict, cfg)
-    html_msg = (
-        '<div style="font-family: Arial, sans-serif; color: #1e293b;">'
-        '<h2 style="color: #1e3a8a;">Comprobante de Pago Aprobado</h2>'
-        f"<p>Estimado(a) <strong>{usr_dict['nombre']}</strong> (Puesto <strong>{usr_dict['puesto']}</strong>),</p>"
-        "<p>Le informamos que su pago ha sido verificado y aprobado exitosamente.</p>"
-        "<ul>"
-        f"<li><strong>Recibo Nro:</strong> {recibo_num}</li>"
-        f"<li><strong>Periodo:</strong> {pago_act['periodo']}</li>"
-        f"<li><strong>Monto Bs.:</strong> {float(pago_act['monto']):,.2f}</li>"
-        f"<li><strong>Monto USD:</strong> $ {float(pago_act['monto_usd']):,.2f}</li>"
-        f"<li><strong>Referencia:</strong> {pago_act['referencia']}</li>"
-        "</ul>"
-        "<p>Adjunto encontrara su recibo oficial en formato PDF.</p>"
-        f"<p>Atentamente,<br>{cfg.get('nombre_empresa', 'Administracion')}</p>"
-        "</div>"
-    )
+    html_msg = f"""
+    <div style="font-family: Arial, sans-serif; color: #1e293b;">
+        <h2 style="color: #1e3a8a;">Comprobante de Pago Aprobado</h2>
+        <p>Estimado(a) <strong>{usr_dict['nombre']}</strong> (Puesto <strong>{usr_dict['puesto']}</strong>),</p>
+        <p>Le informamos que su pago ha sido verificado y aprobado exitosamente.</p>
+        <ul>
+            <li><strong>Recibo Nro:</strong> {recibo_num}</li>
+            <li><strong>Periodo:</strong> {pago_act['periodo']}</li>
+            <li><strong>Monto Bs.:</strong> {float(pago_act['monto']):,.2f}</li>
+            <li><strong>Monto USD:</strong> $ {float(pago_act['monto_usd']):,.2f}</li>
+            <li><strong>Referencia:</strong> {pago_act['referencia']}</li>
+        </ul>
+        <p>Adjunto encontrara su recibo oficial en formato PDF.</p>
+        <p>Atentamente,<br>{cfg.get('nombre_empresa', 'Administracion')}</p>
+    </div>
+    """
     ok_mail, msg_mail = enviar_correo_notificacion(
         usr_dict.get("email", ""),
         f"Recibo de Pago Aprobado - {recibo_num} ({pago_act['periodo']})",
@@ -569,7 +574,7 @@ def procesar_rechazo_pago(pago_id, motivo, cfg):
         return False, "Pago no encontrado."
 
     usr = cur.execute("SELECT * FROM usuarios WHERE id = ?", (pago["usuario_id"],)).fetchone()
-    fecha_rev = datetime.now().strftime("%d%m%Y %H:%M")
+    fecha_rev = datetime.now().strftime("%Y-%m-%d %H:%M")
 
     cur.execute("""
         UPDATE pagos
@@ -583,21 +588,21 @@ def procesar_rechazo_pago(pago_id, motivo, cfg):
 
     if usr_dict:
         recalcular_saldo_usuario(usr_dict["id"])
-        html_msg = (
-            '<div style="font-family: Arial, sans-serif; color: #1e293b;">'
-            '<h2 style="color: #b91c1c;">Notificacion de Pago No Aprobado</h2>'
-            f"<p>Estimado(a) <strong>{usr_dict['nombre']}</strong> (Puesto <strong>{usr_dict['puesto']}</strong>),</p>"
-            "<p>Su reporte de pago ha sido marcado como <strong>Rechazado</strong> por la administracion.</p>"
-            "<ul>"
-            f"<li><strong>Periodo:</strong> {pago_act['periodo']}</li>"
-            f"<li><strong>Referencia:</strong> {pago_act['referencia']}</li>"
-            f"<li><strong>Monto Reportado:</strong> Bs. {float(pago_act['monto']):,.2f} ($ {float(pago_act['monto_usd']):,.2f})</li>"
-            f"<li><strong>Motivo del Rechazo:</strong> {motivo}</li>"
-            "</ul>"
-            "<p>Por favor verifique los datos e ingrese nuevamente el reporte en el portal.</p>"
-            f"<p>Atentamente,<br>{cfg.get('nombre_empresa', 'Administracion')}</p>"
-            "</div>"
-        )
+        html_msg = f"""
+        <div style="font-family: Arial, sans-serif; color: #1e293b;">
+            <h2 style="color: #b91c1c;">Notificacion de Pago No Aprobado</h2>
+            <p>Estimado(a) <strong>{usr_dict['nombre']}</strong> (Puesto <strong>{usr_dict['puesto']}</strong>),</p>
+            <p>Su reporte de pago ha sido marcado como <strong>Rechazado</strong> por la administracion.</p>
+            <ul>
+                <li><strong>Periodo:</strong> {pago_act['periodo']}</li>
+                <li><strong>Referencia:</strong> {pago_act['referencia']}</li>
+                <li><strong>Monto Reportado:</strong> Bs. {float(pago_act['monto']):,.2f} ($ {float(pago_act['monto_usd']):,.2f})</li>
+                <li><strong>Motivo del Rechazo:</strong> {motivo}</li>
+            </ul>
+            <p>Por favor verifique los datos e ingrese nuevamente el reporte en el portal.</p>
+            <p>Atentamente,<br>{cfg.get('nombre_empresa', 'Administracion')}</p>
+        </div>
+        """
         ok_mail, msg_mail = enviar_correo_notificacion(
             usr_dict.get("email", ""),
             f"Pago Rechazado - Ref. {pago_act['referencia']}",
@@ -636,9 +641,17 @@ st.markdown(f"""
         font-size: 0.9rem;
         opacity: 0.92;
     }}
+    .metric-card {{
+        background-color: #f8fafc;
+        border-left: 4px solid {color_prim};
+        padding: 12px 16px;
+        border-radius: 6px;
+        margin-bottom: 10px;
+    }}
 </style>
 """, unsafe_allow_html=True)
 
+# Encabezado Principal
 col_logo, col_titulo = st.columns([1, 6])
 with col_logo:
     if cfg.get("logo_base64"):
@@ -677,7 +690,6 @@ with st.sidebar:
                 usr = conn.execute("SELECT * FROM usuarios WHERE UPPER(puesto) = ? AND clave = ? AND activo = 1", (puesto_in, clave_in)).fetchone()
                 conn.close()
                 if usr:
-                    recalcular_saldo_usuario(usr["id"])
                     st.session_state.rol = "usuario"
                     st.session_state.usuario_actual = usr["id"]
                     st.rerun()
@@ -717,10 +729,13 @@ if st.session_state.rol is None:
 # PORTAL DE USUARIO / PROPIETARIO
 # ==============================================================================
 elif st.session_state.rol == "usuario":
-    recalcular_saldo_usuario(st.session_state.usuario_actual)
     conn = get_conn()
-    usr = dict(conn.execute("SELECT * FROM usuarios WHERE id = ?", (st.session_state.usuario_actual,)).fetchone())
+    usr_row = conn.execute("SELECT * FROM usuarios WHERE id = ?", (st.session_state.usuario_actual,)).fetchone()
     conn.close()
+    if not usr_row:
+        st.session_state.rol = None
+        st.rerun()
+    usr = dict(usr_row)
 
     st.subheader(f"Bienvenido, {usr['nombre']} — Puesto {usr['puesto']}")
 
@@ -757,7 +772,7 @@ elif st.session_state.rol == "usuario":
         with st.form("form_reporte_pago"):
             col_a, col_b = st.columns(2)
             with col_a:
-                periodo_p = st.text_input("Periodo a pagar (MMAAAA)", value=datetime.now().strftime("%m%Y"))
+                periodo_p = st.text_input("Periodo a pagar (Ej. 2026-12)", value=datetime.now().strftime("%Y-%m"))
                 moneda_p = st.selectbox("Moneda del Pago", ["BS", "USD"])
                 monto_p = st.number_input("Monto Pagado", min_value=0.01, step=1.0, format="%.2f")
             with col_b:
@@ -780,12 +795,11 @@ elif st.session_state.rol == "usuario":
                         monto_usd = round(monto_p, 2)
                         monto_bs = round(monto_p * tasa, 2)
 
-                    fecha_str = fecha_p.strftime("%d%m%Y")
                     conn = get_conn()
                     conn.execute("""
                         INSERT INTO pagos (usuario_id, puesto, fecha_pago, periodo, monto, monto_usd, tasa_aplicada, moneda, metodo, banco_origen, referencia, estado)
                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Pendiente')
-                    """, (usr["id"], usr["puesto"], fecha_str, periodo_p.strip(), monto_bs, monto_usd, tasa, moneda_p, metodo_p, banco_p, ref_p))
+                    """, (usr["id"], usr["puesto"], str(fecha_p), periodo_p.strip(), monto_bs, monto_usd, tasa, moneda_p, metodo_p, banco_p, ref_p))
                     conn.commit()
                     conn.close()
                     st.success("Reporte de pago enviado correctamente. Queda sujeto a verificacion administrativa.")
@@ -855,16 +869,14 @@ elif st.session_state.rol == "admin":
     # 1. RESUMEN
     with tab_resumen:
         conn = get_conn()
-        tot_usr = conn.execute("SELECT COUNT(*) FROM usuarios WHERE activo = 1").fetchone()[0]
-        deuda_tot_bs = conn.execute("SELECT COALESCE(SUM(saldo), 0) FROM usuarios WHERE activo = 1").fetchone()[0]
-        deuda_tot_usd = conn.execute("SELECT COALESCE(SUM(saldo_usd), 0) FROM usuarios WHERE activo = 1").fetchone()[0]
-        pend_pagos = conn.execute("SELECT COUNT(*) FROM pagos WHERE estado = 'Pendiente'").fetchone()[0]
+        res_u = conn.execute("SELECT COUNT(*) AS cnt, COALESCE(SUM(saldo), 0) AS sbs, COALESCE(SUM(saldo_usd), 0) AS susd FROM usuarios WHERE activo = 1").fetchone()
+        pend_pagos = conn.execute("SELECT COUNT(*) AS cnt FROM pagos WHERE estado = 'Pendiente'").fetchone()["cnt"]
         conn.close()
 
         m1, m2, m3, m4 = st.columns(4)
-        m1.metric("Puestos Activos", tot_usr)
-        m2.metric("Por Cobrar Total (Bs.)", f"Bs. {float(deuda_tot_bs):,.2f}")
-        m3.metric("Por Cobrar Total (USD)", f"$ {float(deuda_tot_usd):,.2f}")
+        m1.metric("Puestos Activos", res_u["cnt"])
+        m2.metric("Por Cobrar Total (Bs.)", f"Bs. {float(res_u['sbs']):,.2f}")
+        m3.metric("Por Cobrar Total (USD)", f"$ {float(res_u['susd']):,.2f}")
         m4.metric("Pagos por Validar", pend_pagos)
 
     # 2. TASA BCV
@@ -898,7 +910,7 @@ elif st.session_state.rol == "admin":
 
     # 3. PUESTOS Y USUARIOS
     with tab_usuarios:
-        st.subheader("Registro, Edicion y Eliminacion de Puestos")
+        st.subheader("Registro y Edicion de Puestos / Deuda Historica")
         with st.expander("Registrar Nuevo Puesto"):
             with st.form("form_nuevo_usr"):
                 c1, c2, c3 = st.columns(3)
@@ -912,12 +924,8 @@ elif st.session_state.rol == "admin":
                 clave_n = c6.text_input("Clave Inicial", value="1234").strip()
 
                 c7, c8 = st.columns(2)
-                banco_n = c7.selectbox("Banco del Propietario", BANCOS_VENEZUELA)
-                cuenta_n = c8.text_input("Cuenta Bancaria Propietario").strip()
-
-                c9, c10 = st.columns(2)
-                deuda_bs_n = c9.number_input("Deuda Historica Inicial (Bs.)", min_value=0.0, step=1.0, format="%.2f")
-                deuda_usd_n = c10.number_input("Deuda Historica Inicial (USD)", min_value=0.0, step=1.0, format="%.2f")
+                deuda_bs_n = c7.number_input("Deuda Historica Inicial (Bs.)", min_value=0.0, step=1.0, format="%.2f")
+                deuda_usd_n = c8.number_input("Deuda Historica Inicial (USD)", min_value=0.0, step=1.0, format="%.2f")
 
                 if st.form_submit_button("Guardar Puesto"):
                     if not puesto_n or not nombre_n:
@@ -927,9 +935,9 @@ elif st.session_state.rol == "admin":
                             conn = get_conn()
                             cur = conn.cursor()
                             cur.execute("""
-                                INSERT INTO usuarios (puesto, nombre, cedula, telefono, email, banco, cuenta, clave, deuda_inicial, deuda_inicial_usd, saldo, saldo_usd)
-                                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                            """, (puesto_n, nombre_n, cedula_n, tel_n, email_n, banco_n, cuenta_n, clave_n, deuda_bs_n, deuda_usd_n, deuda_bs_n, deuda_usd_n))
+                                INSERT INTO usuarios (puesto, nombre, cedula, telefono, email, clave, deuda_inicial, deuda_inicial_usd, saldo, saldo_usd)
+                                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            """, (puesto_n, nombre_n, cedula_n, tel_n, email_n, clave_n, deuda_bs_n, deuda_usd_n, deuda_bs_n, deuda_usd_n))
                             conn.commit()
                             conn.close()
                             st.success(f"Puesto {puesto_n} registrado.")
@@ -946,9 +954,9 @@ elif st.session_state.rol == "admin":
             cols_ver = ["id", "puesto", "nombre", "cedula", "telefono", "email", "deuda_inicial", "deuda_inicial_usd", "saldo", "saldo_usd"]
             st.dataframe(df_u[cols_ver], use_container_width=True, hide_index=True)
 
-            st.markdown("#### Editar o Eliminar Puesto")
+            st.markdown("#### Editar Datos o Deuda Historica de un Puesto")
             opciones_u = {f"{u['puesto']} - {u['nombre']}": dict(u) for u in usuarios_lista}
-            sel_u_label = st.selectbox("Seleccione Puesto", list(opciones_u.keys()))
+            sel_u_label = st.selectbox("Seleccione Puesto a Editar", list(opciones_u.keys()))
             u_edit = opciones_u[sel_u_label]
 
             with st.form("form_editar_usr"):
@@ -959,47 +967,31 @@ elif st.session_state.rol == "admin":
 
                 ec4, ec5, ec6 = st.columns(3)
                 e_email = ec4.text_input("Correo Electronico", value=u_edit.get("email", ""))
-                e_clave = ec5.text_input("Clave de Acceso", value=u_edit.get("clave", "1234"))
-                idx_b = BANCOS_VENEZUELA.index(u_edit["banco"]) if u_edit.get("banco") in BANCOS_VENEZUELA else 0
-                e_banco = ec6.selectbox("Banco", BANCOS_VENEZUELA, index=idx_b)
-
-                ec7, ec8, ec9 = st.columns(3)
-                e_cuenta = ec7.text_input("Cuenta Bancaria", value=u_edit.get("cuenta", ""))
-                e_deuda_bs = ec8.number_input("Deuda Historica Inicial (Bs.)", value=float(u_edit.get("deuda_inicial") or 0.0), format="%.2f")
-                e_deuda_usd = ec9.number_input("Deuda Historica Inicial (USD)", value=float(u_edit.get("deuda_inicial_usd") or 0.0), format="%.2f")
+                e_deuda_bs = ec5.number_input("Deuda Historica Inicial (Bs.)", value=float(u_edit.get("deuda_inicial") or 0.0), format="%.2f")
+                e_deuda_usd = ec6.number_input("Deuda Historica Inicial (USD)", value=float(u_edit.get("deuda_inicial_usd") or 0.0), format="%.2f")
 
                 if st.form_submit_button("Actualizar Puesto y Recalcular Saldo"):
                     conn = get_conn()
                     conn.execute("""
                         UPDATE usuarios
-                        SET nombre = ?, cedula = ?, telefono = ?, email = ?, clave = ?, banco = ?, cuenta = ?, deuda_inicial = ?, deuda_inicial_usd = ?
+                        SET nombre = ?, cedula = ?, telefono = ?, email = ?, deuda_inicial = ?, deuda_inicial_usd = ?
                         WHERE id = ?
-                    """, (e_nombre.strip(), e_cedula.strip(), e_tel.strip(), e_email.strip(), e_clave.strip(), e_banco, e_cuenta.strip(), e_deuda_bs, e_deuda_usd, u_edit["id"]))
+                    """, (e_nombre.strip(), e_cedula.strip(), e_tel.strip(), e_email.strip(), e_deuda_bs, e_deuda_usd, u_edit["id"]))
                     conn.commit()
                     conn.close()
                     recalcular_saldo_usuario(u_edit["id"])
                     st.success("Usuario y saldos actualizados.")
                     st.rerun()
 
-            if st.button(f"Eliminar Puesto {u_edit['puesto']}", type="secondary"):
-                conn = get_conn()
-                conn.execute("DELETE FROM mensualidades WHERE usuario_id = ?", (u_edit["id"],))
-                conn.execute("DELETE FROM pagos WHERE usuario_id = ?", (u_edit["id"],))
-                conn.execute("DELETE FROM usuarios WHERE id = ?", (u_edit["id"],))
-                conn.commit()
-                conn.close()
-                st.warning(f"Puesto {u_edit['puesto']} eliminado.")
-                st.rerun()
-
-    # 4. FACTURACION MENSUAL
+    # 4. FACTURACION MENSUAL (CON PROTECCION ANTI-DUPLICADOS)
     with tab_facturacion:
-        st.subheader("Generacion y Gestion de Cuotas Mensuales")
+        st.subheader("Generacion de Cuotas Mensuales")
         tasa_bcv = float(cfg.get("tasa_bcv") or 1.0)
         st.caption(f"Tasa BCV activa para conversion: Bs. {tasa_bcv:,.2f} / USD")
 
         with st.form("form_generar_cuota"):
             fc1, fc2, fc3 = st.columns(3)
-            periodo_f = fc1.text_input("Periodo a Facturar (MMAAAA)", value=datetime.now().strftime("%m%Y")).strip()
+            periodo_f = fc1.text_input("Periodo a Facturar (YYYY-MM)", value=datetime.now().strftime("%Y-%m")).strip()
             moneda_f = fc2.selectbox("Moneda Base de la Cuota", ["USD", "BS"])
             monto_f = fc3.number_input("Monto de la Cuota", min_value=0.01, step=1.0, format="%.2f")
             desc_f = st.text_input("Concepto", value="Cuota Mensual de Estacionamiento")
@@ -1011,6 +1003,10 @@ elif st.session_state.rol == "admin":
                     conn = get_conn()
                     cur = conn.cursor()
                     usuarios_act = cur.execute("SELECT id, puesto FROM usuarios WHERE activo = 1").fetchall()
+                    existentes = {
+                        r["usuario_id"]
+                        for r in cur.execute("SELECT usuario_id FROM mensualidades WHERE periodo = ?", (periodo_f,)).fetchall()
+                    }
 
                     if moneda_f == "USD":
                         m_usd = round(monto_f, 2)
@@ -1019,16 +1015,12 @@ elif st.session_state.rol == "admin":
                         m_bs = round(monto_f, 2)
                         m_usd = round(monto_f / tasa_bcv, 2) if tasa_bcv > 0 else 0.0
 
-                    fecha_em = datetime.now().strftime("%d%m%Y")
+                    fecha_em = datetime.now().strftime("%Y-%m-%d")
                     creados = 0
                     omitidos = 0
 
                     for u in usuarios_act:
-                        existe = cur.execute(
-                            "SELECT id FROM mensualidades WHERE usuario_id = ? AND periodo = ?",
-                            (u["id"], periodo_f)
-                        ).fetchone()
-                        if existe:
+                        if u["id"] in existentes:
                             omitidos += 1
                             continue
 
@@ -1036,22 +1028,16 @@ elif st.session_state.rol == "admin":
                             INSERT INTO mensualidades (usuario_id, puesto, periodo, monto, monto_usd, tasa_aplicada, descripcion, fecha_emision, pagado)
                             VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)
                         """, (u["id"], u["puesto"], periodo_f, m_bs, m_usd, tasa_bcv, desc_f, fecha_em))
+                        cur.execute("""
+                            UPDATE usuarios
+                            SET saldo = COALESCE(saldo, 0) + ?, saldo_usd = COALESCE(saldo_usd, 0) + ?
+                            WHERE id = ?
+                        """, (m_bs, m_usd, u["id"]))
                         creados += 1
 
                     conn.commit()
                     conn.close()
-
-                    for u in usuarios_act:
-                        recalcular_saldo_usuario(u["id"])
-
                     st.success(f"Facturacion completada: {creados} cuotas creadas, {omitidos} omitidas (ya existian para el periodo {periodo_f}).")
-
-        conn = get_conn()
-        df_cuotas = leer_df("SELECT id, puesto AS Puesto, periodo AS Periodo, monto AS 'Monto Bs.', monto_usd AS 'Monto USD', descripcion AS Concepto, fecha_emision AS Fecha, CASE WHEN pagado=1 THEN 'Pagado' ELSE 'Pendiente' END AS Estado FROM mensualidades ORDER BY id DESC LIMIT 100", conn)
-        conn.close()
-        if not df_cuotas.empty:
-            st.markdown("#### Cuotas Emitidas Recientes")
-            st.dataframe(df_cuotas, use_container_width=True, hide_index=True)
 
     # 5. VALIDACION DE PAGOS
     with tab_pagos:
@@ -1168,6 +1154,7 @@ elif st.session_state.rol == "admin":
                 """, (n_emp, rif_emp, dir_emp, tel_emp, col_p, col_s, logo_b64, a_pass, b_rec, cta_rec, pm_tel, pm_ci, r_key.strip(), r_rem.strip(), r_rep.strip()))
                 conn.commit()
                 conn.close()
+                get_config.clear()
                 st.success("Configuracion guardada correctamente.")
                 st.rerun()
 
