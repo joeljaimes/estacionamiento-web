@@ -266,7 +266,7 @@ def init_db():
     return True
 
 
-@st.cache_data(ttl=120)
+@st.cache_data(ttl=300)
 def get_config():
     conn = get_conn()
     r = conn.execute("SELECT * FROM configuracion LIMIT 1").fetchone()
@@ -274,7 +274,7 @@ def get_config():
     return dict(r) if r else {}
 
 
-@st.cache_data(ttl=60)
+@st.cache_data(ttl=300)
 def get_usuarios_cache():
     conn = get_conn()
     rows = [dict(u) for u in conn.execute("SELECT * FROM usuarios ORDER BY puesto ASC").fetchall()]
@@ -284,7 +284,7 @@ def get_usuarios_cache():
     return rows
 
 
-@st.cache_data(ttl=60)
+@st.cache_data(ttl=120)
 def get_resumen_admin_cache():
     conn = get_conn()
     stats = conn.execute("""
@@ -308,7 +308,7 @@ def get_resumen_admin_cache():
     return dict(stats), pp, df_moro
 
 
-@st.cache_data(ttl=60)
+@st.cache_data(ttl=120)
 def get_historial_tasas_cache():
     conn = get_conn()
     df = leer_df("SELECT fecha AS Fecha, tasa AS 'Tasa Bs.', fuente AS Fuente FROM historial_tasas ORDER BY id DESC LIMIT 20", conn)
@@ -316,7 +316,7 @@ def get_historial_tasas_cache():
     return df
 
 
-@st.cache_data(ttl=30)
+@st.cache_data(ttl=60)
 def get_pagos_cache(estado, periodo, query):
     sql_p = "SELECT p.*, u.nombre AS nu, u.email AS eu, COALESCE(u.tipo_vehiculo,'Carro') AS tv FROM pagos p LEFT JOIN usuarios u ON p.usuario_id=u.id WHERE 1=1"
     prm = []
@@ -564,54 +564,86 @@ def rechazar_pago(pid, motivo, cfg):
 
 @st.fragment
 def seccion_lista_edicion_puestos():
-    fc1, fc2 = st.columns([2, 1])
-    bq = fc1.text_input("Buscar puesto, nombre o cedula").strip().lower()
-    ft = fc2.selectbox("Filtrar Vehiculo", ["Todos", "Carro", "Moto"])
-
     ulista = get_usuarios_cache()
 
-    if ulista:
-        filt = [
-            u for u in ulista
-            if (ft == "Todos" or u["tipo_vehiculo"] == ft)
-            and (not bq or bq in u["puesto"].lower() or bq in u["nombre"].lower() or bq in str(u.get("cedula", "")).lower())
-        ]
-        if filt:
-            cols_u = ["puesto", "tipo_vehiculo", "nombre", "cedula", "telefono", "email", "deuda_inicial", "deuda_inicial_usd", "saldo", "saldo_usd"]
-            st.dataframe(pd.DataFrame(filt)[cols_u], use_container_width=True, hide_index=True)
+    with st.form("f_filtros_puestos", border=False):
+        fc1, fc2, fc3 = st.columns([3, 1.5, 1])
+        bq_in = fc1.text_input("Buscar puesto, nombre o cedula", key="in_bq_usr")
+        ft_in = fc2.selectbox("Filtrar Vehiculo", ["Todos", "Carro", "Moto"], key="in_ft_usr")
+        fc3.markdown("<div style='height: 28px;'></div>", unsafe_allow_html=True)
+        fc3.form_submit_button("Filtrar", use_container_width=True)
 
-        ops = {f"{u['puesto']} ({u['tipo_vehiculo']}) - {u['nombre']}": u for u in (filt if filt else ulista)}
-        ued = ops[st.selectbox("Editar Puesto", list(ops.keys()))]
-        with st.form(f"f_ed_u_{ued['id']}"):
-            e1, e2, e3, e4 = st.columns(4)
-            enom = e1.text_input("Nombre", value=ued["nombre"])
-            etv = e2.selectbox("Vehiculo", TIPOS_VEHICULO, index=TIPOS_VEHICULO.index(ued["tipo_vehiculo"]))
-            eced = e3.text_input("Cedula", value=ued.get("cedula", ""))
-            etel = e4.text_input("Telefono", value=ued.get("telefono", ""))
-            e5, e6, e7 = st.columns(3)
-            eem = e5.text_input("Correo", value=ued.get("email", ""))
-            edbs = e6.number_input("Deuda Ini (Bs.)", value=float(ued.get("deuda_inicial") or 0.0), format="%.2f")
-            edusd = e7.number_input("Deuda Ini (USD)", value=float(ued.get("deuda_inicial_usd") or 0.0), format="%.2f")
+    bq = bq_in.strip().lower()
+    ft = ft_in
 
-            if st.form_submit_button("Actualizar Puesto"):
-                conn = get_conn()
-                conn.execute(
-                    "UPDATE usuarios SET nombre=?, tipo_vehiculo=?, cedula=?, telefono=?, email=?, deuda_inicial=?, deuda_inicial_usd=? WHERE id=?",
-                    (enom.strip(), etv, eced.strip(), etel.strip(), eem.strip(), edbs, edusd, ued["id"])
-                )
-                conn.commit()
-                conn.close()
-                recalcular_saldo_usuario(ued["id"])
-                st.success("Puesto actualizado.")
-                st.rerun(scope="fragment")
+    if not ulista:
+        st.info("No hay puestos registrados.")
+        return
+
+    filt = [
+        u for u in ulista
+        if (ft == "Todos" or u["tipo_vehiculo"] == ft)
+        and (not bq or bq in u["puesto"].lower() or bq in u["nombre"].lower() or bq in str(u.get("cedula", "")).lower())
+    ]
+
+    if filt:
+        cols_u = ["puesto", "tipo_vehiculo", "nombre", "cedula", "telefono", "email", "deuda_inicial", "deuda_inicial_usd", "saldo", "saldo_usd"]
+        df_show = pd.DataFrame(filt)[cols_u].copy()
+        df_show.insert(0, "Editar", False)
+        ed_tabla = st.data_editor(
+            df_show,
+            use_container_width=True,
+            hide_index=True,
+            disabled=cols_u,
+            column_config={
+                "Editar": st.column_config.CheckboxColumn("Sel.", help="Marca la casilla para editar este puesto", default=False)
+            },
+            key="tabla_puestos_editor"
+        )
+        seleccionados = ed_tabla[ed_tabla["Editar"] == True]
+        if not seleccionados.empty:
+            puesto_sel = seleccionados.iloc[0]["puesto"]
+            ued = next((u for u in filt if u["puesto"] == puesto_sel), filt[0])
+        else:
+            ued = filt[0]
+    else:
+        st.warning("No se encontraron puestos con ese filtro.")
+        ued = ulista[0]
+
+    st.caption(f"Editando actualmente: **{ued['puesto']} ({ued['tipo_vehiculo']}) — {ued['nombre']}** (marca la casilla en la tabla superior para cambiar de puesto)")
+    with st.form(f"f_ed_u_{ued['id']}"):
+        e1, e2, e3, e4 = st.columns(4)
+        enom = e1.text_input("Nombre", value=ued["nombre"])
+        etv = e2.selectbox("Vehiculo", TIPOS_VEHICULO, index=TIPOS_VEHICULO.index(ued["tipo_vehiculo"]))
+        eced = e3.text_input("Cedula", value=ued.get("cedula", ""))
+        etel = e4.text_input("Telefono", value=ued.get("telefono", ""))
+        e5, e6, e7 = st.columns(3)
+        eem = e5.text_input("Correo", value=ued.get("email", ""))
+        edbs = e6.number_input("Deuda Ini (Bs.)", value=float(ued.get("deuda_inicial") or 0.0), format="%.2f")
+        edusd = e7.number_input("Deuda Ini (USD)", value=float(ued.get("deuda_inicial_usd") or 0.0), format="%.2f")
+
+        if st.form_submit_button("Actualizar Puesto", type="primary"):
+            conn = get_conn()
+            conn.execute(
+                "UPDATE usuarios SET nombre=?, tipo_vehiculo=?, cedula=?, telefono=?, email=?, deuda_inicial=?, deuda_inicial_usd=? WHERE id=?",
+                (enom.strip(), etv, eced.strip(), etel.strip(), eem.strip(), edbs, edusd, ued["id"])
+            )
+            conn.commit()
+            conn.close()
+            recalcular_saldo_usuario(ued["id"])
+            st.success(f"Puesto {ued['puesto']} actualizado.")
+            st.rerun(scope="fragment")
 
 
 @st.fragment
 def seccion_validacion_pagos(cfg):
-    vp1, vp2, vp3 = st.columns(3)
-    fe_p = vp1.selectbox("Estado", ["Pendiente", "Aprobado", "Rechazado", "Todos"])
-    fp_p = vp2.text_input("Periodo (Opcional)", placeholder="2026-12").strip()
-    fq_p = vp3.text_input("Puesto o Ref. (Opcional)").strip().upper()
+    with st.form("f_filtros_pagos", border=False):
+        vp1, vp2, vp3, vp4 = st.columns([1.5, 1.5, 2, 1])
+        fe_p = vp1.selectbox("Estado", ["Pendiente", "Aprobado", "Rechazado", "Todos"])
+        fp_p = vp2.text_input("Periodo (Opcional)", placeholder="2026-12").strip()
+        fq_p = vp3.text_input("Puesto o Ref. (Opcional)").strip().upper()
+        vp4.markdown("<div style='height: 28px;'></div>", unsafe_allow_html=True)
+        vp4.form_submit_button("Buscar", use_container_width=True)
 
     plista = get_pagos_cache(fe_p, fp_p, fq_p)
 
