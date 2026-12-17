@@ -123,6 +123,19 @@ def leer_df(sql, conn, params=()):
     return pd.DataFrame([dict(r) for r in rows], columns=cols)
 
 
+def agregar_fila_total(df, col_etiqueta, cols_sumar):
+    if df.empty:
+        return df
+    df_out = df.copy()
+    fila_tot = {c: "" for c in df_out.columns}
+    fila_tot[col_etiqueta] = f"TOTAL ({len(df_out)} reg.)"
+    for col in cols_sumar:
+        if col in df_out.columns:
+            df_out[col] = pd.to_numeric(df_out[col], errors="coerce").fillna(0.0)
+            fila_tot[col] = round(float(df_out[col].sum()), 2)
+    return pd.concat([df_out, pd.DataFrame([fila_tot])], ignore_index=True)
+
+
 @st.cache_resource
 def init_db():
     conn = get_conn()
@@ -577,7 +590,7 @@ def seccion_lista_edicion_puestos():
     ft = ft_in
 
     if not ulista:
-        st.info("No hay puestos registrados.")
+        st.info("No hay puestos registrados. Usa la pestana 'Nuevo Puesto Individual' o 'Carga Masiva'.")
         return
 
     filt = [
@@ -610,7 +623,8 @@ def seccion_lista_edicion_puestos():
         st.warning("No se encontraron puestos con ese filtro.")
         ued = ulista[0]
 
-    st.caption(f"Editando actualmente: **{ued['puesto']} ({ued['tipo_vehiculo']}) — {ued['nombre']}** (marca la casilla en la tabla superior para cambiar de puesto)")
+    st.markdown(f"#### Editar Puesto: {ued['puesto']} ({ued['tipo_vehiculo']}) — {ued['nombre']}")
+    st.caption("Marca la casilla 'Sel.' en la tabla superior para cargar otro puesto aqui.")
     with st.form(f"f_ed_u_{ued['id']}"):
         e1, e2, e3, e4 = st.columns(4)
         enom = e1.text_input("Nombre", value=ued["nombre"])
@@ -789,7 +803,19 @@ elif st.session_state.rol == "usuario":
 
     with t1:
         if not df_m.empty:
-            st.dataframe(df_m, use_container_width=True, hide_index=True)
+            df_m_tot = agregar_fila_total(df_m, "Periodo", ["Monto Bs.", "Monto USD"])
+            st.dataframe(
+                df_m_tot,
+                use_container_width=True,
+                hide_index=True,
+                column_config={
+                    "Monto Bs.": st.column_config.NumberColumn("Monto Bs.", format="%.2f"),
+                    "Monto USD": st.column_config.NumberColumn("Monto USD", format="%.2f")
+                }
+            )
+            tot_bs_m = pd.to_numeric(df_m["Monto Bs."], errors="coerce").fillna(0).sum()
+            tot_usd_m = pd.to_numeric(df_m["Monto USD"], errors="coerce").fillna(0).sum()
+            st.caption(f"**Total Facturado ({len(df_m)} cuotas):** Bs. {tot_bs_m:,.2f}  |  $ {tot_usd_m:,.2f} USD")
         else:
             st.info("Sin mensualidades registradas.")
 
@@ -834,6 +860,10 @@ elif st.session_state.rol == "usuario":
     with t3:
         if not pags:
             st.info("No hay pagos registrados.")
+        else:
+            tot_pag_bs = sum(float(p["monto"] or 0) for p in pags if p["estado"] == "Aprobado")
+            tot_pag_usd = sum(float(p["monto_usd"] or 0) for p in pags if p["estado"] == "Aprobado")
+            st.info(f"**Total Pagos Aprobados:** Bs. {tot_pag_bs:,.2f}  |  $ {tot_pag_usd:,.2f} USD")
         for p in pags:
             pd_r = dict(p)
             with st.container(border=True):
@@ -891,12 +921,31 @@ elif st.session_state.rol == "admin":
         st.markdown("#### Estado de Cuenta General y Morosidad")
         if not df_moro.empty:
             solo_moro = st.checkbox("Mostrar solo puestos con saldo pendiente (> $0)")
-            df_ver = df_moro[df_moro["Saldo USD"] > 0] if solo_moro else df_moro
-            st.dataframe(df_ver, use_container_width=True, hide_index=True)
+            df_ver = df_moro[df_moro["Saldo USD"] > 0].copy() if solo_moro else df_moro.copy()
+            df_ver_tot = agregar_fila_total(df_ver, "Puesto", ["Deuda Ini USD", "Saldo Bs.", "Saldo USD"])
+
+            st.dataframe(
+                df_ver_tot,
+                use_container_width=True,
+                hide_index=True,
+                column_config={
+                    "Deuda Ini USD": st.column_config.NumberColumn("Deuda Ini USD", format="%.2f"),
+                    "Saldo Bs.": st.column_config.NumberColumn("Saldo Bs.", format="%.2f"),
+                    "Saldo USD": st.column_config.NumberColumn("Saldo USD", format="%.2f")
+                }
+            )
+
+            tot_dini = pd.to_numeric(df_ver["Deuda Ini USD"], errors="coerce").fillna(0).sum()
+            tot_sbs = pd.to_numeric(df_ver["Saldo Bs."], errors="coerce").fillna(0).sum()
+            tot_susd = pd.to_numeric(df_ver["Saldo USD"], errors="coerce").fillna(0).sum()
+            st.caption(
+                f"**Totales ({len(df_ver)} puestos):** Deuda Ini USD: **$ {tot_dini:,.2f}**  |  "
+                f"Saldo Bs.: **Bs. {tot_sbs:,.2f}**  |  Saldo USD: **$ {tot_susd:,.2f}**"
+            )
 
             buf_xl = io.BytesIO()
             with pd.ExcelWriter(buf_xl, engine="openpyxl") as writer:
-                df_ver.to_excel(writer, index=False, sheet_name="Cobranza")
+                df_ver_tot.to_excel(writer, index=False, sheet_name="Cobranza")
             st.download_button(
                 "Descargar Reporte en Excel (.xlsx)",
                 buf_xl.getvalue(),
@@ -929,24 +978,34 @@ elif st.session_state.rol == "admin":
             st.dataframe(dft, use_container_width=True, hide_index=True)
 
     with t_usr:
-        with st.expander("1. Registrar Nuevo Puesto Individual"):
+        sub_lista, sub_nuevo, sub_masivo = st.tabs([
+            "Lista y Edicion de Puestos",
+            "Nuevo Puesto Individual",
+            "Carga Masiva (Excel / CSV)"
+        ])
+
+        with sub_lista:
+            seccion_lista_edicion_puestos()
+
+        with sub_nuevo:
+            st.markdown("#### Registrar Nuevo Puesto o Usuario")
             with st.form("f_nusr"):
                 c1, c2, c3, c4 = st.columns(4)
-                pn = c1.text_input("Puesto").strip().upper()
-                tvn = c2.selectbox("Vehiculo", TIPOS_VEHICULO)
-                nn = c3.text_input("Nombre").strip()
+                pn = c1.text_input("Numero de Puesto").strip().upper()
+                tvn = c2.selectbox("Tipo de Vehiculo", TIPOS_VEHICULO)
+                nn = c3.text_input("Nombre Propietario").strip()
                 cn = c4.text_input("Cedula / RIF").strip()
                 c5, c6, c7 = st.columns(3)
                 tn = c5.text_input("Telefono").strip()
                 en = c6.text_input("Correo").strip()
-                cln = c7.text_input("Clave", value="1234").strip()
+                cln = c7.text_input("Clave Acceso", value="1234").strip()
                 c8, c9 = st.columns(2)
                 dbs = c8.number_input("Deuda Inicial (Bs.)", min_value=0.0, format="%.2f")
                 dusd = c9.number_input("Deuda Inicial (USD)", min_value=0.0, format="%.2f")
 
-                if st.form_submit_button("Guardar Puesto"):
+                if st.form_submit_button("Guardar Nuevo Puesto", type="primary"):
                     if not pn or not nn:
-                        st.error("Puesto y Nombre obligatorios.")
+                        st.error("Puesto y Nombre son obligatorios.")
                     else:
                         try:
                             conn = get_conn()
@@ -958,12 +1017,13 @@ elif st.session_state.rol == "admin":
                             conn.commit()
                             conn.close()
                             limpiar_caches_datos()
-                            st.success(f"Puesto {pn} creado.")
+                            st.success(f"Puesto {pn} creado correctamente.")
                             st.rerun()
                         except Exception:
                             st.error("Ese puesto ya existe.")
 
-        with st.expander("2. Carga Masiva de Puestos desde Excel / CSV"):
+        with sub_masivo:
+            st.markdown("#### Carga Masiva de Puestos desde Excel o CSV")
             st.caption("Columnas esperadas: `puesto`, `tipo_vehiculo` (Carro o Moto), `nombre`, `cedula`, `telefono`, `email`, `deuda_inicial_usd`, `deuda_inicial`")
             plantilla = pd.DataFrame([{
                 "puesto": "C-01",
@@ -981,7 +1041,7 @@ elif st.session_state.rol == "admin":
             st.download_button("Descargar Plantilla Excel", b_pl.getvalue(), "Plantilla_Puestos.xlsx")
 
             up_u = st.file_uploader("Subir archivo de puestos (.xlsx o .csv)", type=["xlsx", "csv"], key="up_usr_xl")
-            if up_u and st.button("Importar Puestos"):
+            if up_u and st.button("Importar Puestos", type="primary"):
                 df_up = pd.read_csv(up_u) if up_u.name.endswith(".csv") else pd.read_excel(up_u)
                 df_up.columns = [str(c).strip().lower() for c in df_up.columns]
                 conn = get_conn()
@@ -1011,8 +1071,6 @@ elif st.session_state.rol == "admin":
                 limpiar_caches_datos()
                 st.success(f"Importacion lista: {ins} puestos agregados, {om} omitidos (ya existian).")
                 st.rerun()
-
-        seccion_lista_edicion_puestos()
 
     with t_fac:
         tbcv = float(cfg.get("tasa_bcv") or 1.0)
