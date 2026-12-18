@@ -627,7 +627,7 @@ st.session_state.setdefault("usuario_actual", None)
 with st.sidebar:
     st.subheader("Acceso al Sistema")
     if st.session_state.rol is None:
-        es_ruta_admin = str(st.query_params.get("admin", "")).strip().lower() in ("1", "true", "si")
+        es_ruta_admin = "gerencia" in st.query_params or str(st.query_params.get("modo", "")).strip().lower() == "gerencia"
         if not es_ruta_admin:
             st.caption("Portal de Propietarios")
             p_in = st.text_input("Numero de Puesto").strip().upper()
