@@ -333,6 +333,14 @@ def init_db():
 
     cur.execute("CREATE INDEX IF NOT EXISTS idx_gas_per ON gastos(periodo)")
     cur.execute("CREATE INDEX IF NOT EXISTS idx_gas_cat ON gastos(categoria)")
+    cur.execute("""
+        DELETE FROM gastos
+        WHERE id NOT IN (
+            SELECT MIN(id)
+            FROM gastos
+            GROUP BY fecha, periodo, categoria, descripcion, proveedor, metodo_pago, referencia, monto
+        )
+    """)
     conn.commit()
     conn.close()
     return True
@@ -1247,7 +1255,7 @@ elif st.session_state.rol == "admin":
         if g_filt:
             st.dataframe(pd.DataFrame(g_filt)[["id", "fecha", "periodo", "categoria", "descripcion", "proveedor", "metodo_pago", "referencia", "monto", "monto_usd"]], use_container_width=True, hide_index=True)
         with st.expander("1. Registrar Nuevo Gasto"):
-            with st.form("f_new_gasto"):
+            with st.form("f_new_gasto", clear_on_submit=True):
                 g1, g2, g3 = st.columns(3)
                 gfch = g1.date_input("Fecha", value=datetime.now(), format="DD/MM/YYYY")
                 gper = g2.text_input("Periodo (MM/AAAA)", value=datetime.now().strftime("%m/%Y"))
@@ -1260,10 +1268,32 @@ elif st.session_state.rol == "admin":
                 gref = g7.text_input("Referencia")
                 gmon = g8.selectbox("Moneda", ["BS", "USD"])
                 gmto = st.number_input("Monto", min_value=0.01, value=10.0, format="%.2f")
-                if st.form_submit_button("Guardar Gasto"):
-                    g_bs = round(gmto, 2) if gmon == "BS" else round(gmto * tbcv, 2)
-                    g_usd = round(gmto / tbcv, 2) if gmon == "BS" else round(gmto, 2)
-                    conn = get_conn(); conn.execute("INSERT INTO gastos (fecha,periodo,categoria,descripcion,proveedor,metodo_pago,referencia,moneda,monto,monto_usd,tasa_aplicada) VALUES (?,?,?,?,?,?,?,?,?,?,?)", (gfch.strftime("%d/%m/%Y"), fmt_periodo(gper), gcat, gdesc, gprov, gmet, gref, gmon, g_bs, g_usd, tbcv)); conn.commit(); conn.close(); st.success("Gasto registrado."); limpiar_caches(); st.rerun()
+                if st.form_submit_button("Guardar Gasto", type="primary"):
+                    if not gdesc.strip() or not gper.strip():
+                        st.error("Indique la descripcion y el periodo del gasto.")
+                    else:
+                        g_bs = round(gmto, 2) if gmon == "BS" else round(gmto * tbcv, 2)
+                        g_usd = round(gmto / tbcv, 2) if gmon == "BS" else round(gmto, 2)
+                        fch_str = gfch.strftime("%d/%m/%Y")
+                        per_str = fmt_periodo(gper)
+                        conn = get_conn()
+                        dup = conn.execute(
+                            "SELECT id FROM gastos WHERE fecha=? AND periodo=? AND LOWER(TRIM(descripcion))=LOWER(TRIM(?)) AND TRIM(referencia)=TRIM(?) AND ABS(monto - ?) < 0.01 LIMIT 1",
+                            (fch_str, per_str, gdesc, gref, g_bs)
+                        ).fetchone()
+                        if dup:
+                            conn.close()
+                            st.warning("Este gasto ya fue registrado anteriormente (registro duplicado bloqueado).")
+                        else:
+                            conn.execute(
+                                "INSERT INTO gastos (fecha,periodo,categoria,descripcion,proveedor,metodo_pago,referencia,moneda,monto,monto_usd,tasa_aplicada) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                                (fch_str, per_str, gcat, gdesc.strip(), gprov.strip(), gmet, gref.strip(), gmon, g_bs, g_usd, tbcv)
+                            )
+                            conn.commit()
+                            conn.close()
+                            limpiar_caches()
+                            st.success("Gasto registrado correctamente.")
+                            st.rerun()
         if gastos_db:
             ops_g = {f"#{g['id']} | {fmt_fecha(g['fecha'])} ({fmt_periodo(g['periodo'])}) | $ {float(g['monto_usd']):,.2f} - {g['descripcion']}": g for g in gastos_db}
             gsel = ops_g[st.selectbox("2. Editar o Eliminar Gasto", list(ops_g.keys()))]
