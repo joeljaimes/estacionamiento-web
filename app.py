@@ -3,6 +3,9 @@ import libsql_experimental as libsql
 import pandas as pd
 import requests
 import base64
+import hashlib
+import hmac
+import os
 import io
 from datetime import datetime
 from reportlab.lib.pagesizes import letter
@@ -285,6 +288,13 @@ def init_db():
     if not cur.execute("SELECT id FROM configuracion LIMIT 1").fetchone():
         cur.execute("INSERT INTO configuracion (id) VALUES (1)")
     cur.execute("UPDATE usuarios SET tipo_vehiculo = 'Carro' WHERE tipo_vehiculo IS NULL OR tipo_vehiculo = ''")
+    cfg_p = cur.execute("SELECT id, admin_pass FROM configuracion LIMIT 1").fetchone()
+    if cfg_p and cfg_p["admin_pass"] and not str(cfg_p["admin_pass"]).startswith("pbkdf2$"):
+        cur.execute("UPDATE configuracion SET admin_pass = ? WHERE id = ?", (hash_clave(cfg_p["admin_pass"]), cfg_p["id"]))
+    for u_p in cur.execute("SELECT id, clave FROM usuarios").fetchall():
+        cl_u_raw = str(u_p["clave"] or "1234")
+        if not cl_u_raw.startswith("pbkdf2$"):
+            cur.execute("UPDATE usuarios SET clave = ? WHERE id = ?", (hash_clave(cl_u_raw), u_p["id"]))
 
     for idx in [
         "CREATE INDEX IF NOT EXISTS idx_usr_puesto ON usuarios(puesto)",
@@ -601,7 +611,8 @@ with st.sidebar:
             cl_in = st.text_input("Clave de Acceso", type="password")
             if st.button("Ingresar como Usuario", use_container_width=True):
                 conn = get_conn()
-                u = conn.execute("SELECT * FROM usuarios WHERE UPPER(puesto)=? AND clave=? AND activo=1", (p_in, cl_in)).fetchone()
+                u_c = conn.execute("SELECT * FROM usuarios WHERE UPPER(puesto)=? AND activo=1", (p_in,)).fetchone()
+                u = u_c if (u_c and verificar_clave(cl_in, u_c["clave"])) else None
                 conn.close()
                 if u:
                     st.session_state.rol = "usuario"
@@ -612,7 +623,7 @@ with st.sidebar:
         else:
             ap_in = st.text_input("Clave Administrador", type="password")
             if st.button("Ingresar como Administrador", use_container_width=True):
-                if ap_in == cfg.get("admin_pass", "admin123"):
+                if verificar_clave(ap_in, cfg.get("admin_pass", "admin123")):
                     st.session_state.rol = "admin"
                     limpiar_caches(); st.rerun()
                 else:
@@ -771,10 +782,10 @@ elif st.session_state.rol == "usuario":
         with st.form("f_perf"):
             em_u = st.text_input("Correo", value=usr.get("email", ""))
             tl_u = st.text_input("Telefono", value=usr.get("telefono", ""))
-            cl_u = st.text_input("Clave", value=usr.get("clave", ""), type="password")
+            cl_u = st.text_input("Nueva Clave (dejar vacio para conservar actual)", value="", type="password")
             if st.form_submit_button("Guardar"):
                 conn = get_conn()
-                conn.execute("UPDATE usuarios SET email=?, telefono=?, clave=? WHERE id=?", (em_u.strip(), tl_u.strip(), cl_u.strip(), usr["id"]))
+                conn.execute("UPDATE usuarios SET email=?, telefono=?, clave=? WHERE id=?", (em_u.strip(), tl_u.strip(), hash_clave(cl_u) if cl_u.strip() else usr.get("clave"), usr["id"]))
                 conn.commit()
                 conn.close()
                 st.success("Datos actualizados.")
@@ -824,6 +835,40 @@ elif st.session_state.rol == "admin":
                 f"Reporte_Cobranza_{datetime.now().strftime('%Y%m%d')}.xlsx",
                 "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
             )
+
+        st.divider()
+        st.subheader("Recordatorios de Cobranza por Correo Electronico")
+        morosos_mail = [x for x in res_u_list if float(x.get("saldo_usd") or 0) > 0 and x.get("email") and "@" in str(x.get("email"))]
+        st.caption(f"Puestos con saldo pendiente y correo valido: **{len(morosos_mail)}**")
+        if morosos_mail:
+            rc1, rc2 = st.columns([2, 1])
+            ops_m = {"TODOS LOS PUESTOS MOROSOS": None}
+            for m in morosos_mail:
+                ops_m[f"Puesto {m['puesto']} - {m['nombre']} ($ {float(m['saldo_usd']):,.2f} | {m['email']})"] = m
+            dest_sel = rc1.selectbox("Destinatario", list(ops_m.keys()))
+            if rc2.button("Enviar Recordatorio de Pago", type="primary", use_container_width=True):
+                lista_envio = morosos_mail if ops_m[dest_sel] is None else [ops_m[dest_sel]]
+                env_ok, env_err = 0, 0
+                for item in lista_envio:
+                    html_rec = (
+                        f"<p>Estimado(a) <strong>{item['nombre']}</strong> (Puesto <strong>{item['puesto']}</strong>),</p>"
+                        f"<p>Le recordamos que presenta un saldo pendiente de pago por <strong>$ {float(item['saldo_usd']):,.2f} USD</strong> "
+                        f"(equivalente a <strong>Bs. {float(item['saldo']):,.2f}</strong> a tasa BCV vigente).</p>"
+                        f"<p><strong>Datos para realizar su pago:</strong><br>"
+                        f"Banco: {cfg.get('banco_receptor', '')}<br>"
+                        f"Cuenta: {cfg.get('cuenta_receptora', '')}<br>"
+                        f"Pago Movil: {cfg.get('pago_movil_tel', '')} | RIF/CI: {cfg.get('pago_movil_ci', '')}</p>"
+                        f"<p>Una vez realizado, por favor reporte su referencia en el portal del estacionamiento.</p>"
+                    )
+                    ok_e, _ = enviar_correo(item["email"], f"Aviso de Cobranza - Puesto {item['puesto']}", html_rec, cfg)
+                    if ok_e:
+                        env_ok += 1
+                    else:
+                        env_err += 1
+                if env_ok > 0:
+                    st.success(f"Recordatorios enviados: {env_ok} exitosos ({env_err} fallidos).")
+                else:
+                    st.error("No se pudo enviar ningun correo. Verifique su API Key de Resend en Configuracion.")
 
     elif sec_a == "Tasa BCV":
         c1, c2 = st.columns(2)
@@ -901,7 +946,7 @@ elif st.session_state.rol == "admin":
                             conn.execute(
                                 "INSERT INTO usuarios (puesto,tipo_vehiculo,nombre,cedula,telefono,email,clave,deuda_inicial,deuda_inicial_usd,saldo,saldo_usd) "
                                 "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-                                (pn, tvn, nn, cn, tn, en, cln, dbs, dusd, dbs, dusd)
+                                (pn, tvn, nn, cn, tn, en, hash_clave(cln or "1234"), dbs, dusd, dbs, dusd)
                             )
                             conn.commit()
                             conn.close()
@@ -988,12 +1033,13 @@ elif st.session_state.rol == "admin":
                 eem = e5.text_input("Correo", value=ued.get("email", ""))
                 edbs = e6.number_input("Deuda Ini (Bs.)", value=float(ued.get("deuda_inicial") or 0.0), format="%.2f")
                 edusd = e7.number_input("Deuda Ini (USD)", value=float(ued.get("deuda_inicial_usd") or 0.0), format="%.2f")
+                nclave_u = st.text_input("Restablecer Clave Propietario (dejar vacio para conservar actual)", value="", type="password")
 
                 if st.form_submit_button("Actualizar Puesto"):
                     conn = get_conn()
                     conn.execute(
-                        "UPDATE usuarios SET nombre=?, tipo_vehiculo=?, cedula=?, telefono=?, email=?, deuda_inicial=?, deuda_inicial_usd=? WHERE id=?",
-                        (enom.strip(), etv, eced.strip(), etel.strip(), eem.strip(), edbs, edusd, ued["id"])
+                        "UPDATE usuarios SET nombre=?, tipo_vehiculo=?, cedula=?, telefono=?, email=?, deuda_inicial=?, deuda_inicial_usd=?, clave=? WHERE id=?",
+                        (enom.strip(), etv, eced.strip(), etel.strip(), eem.strip(), edbs, edusd, hash_clave(nclave_u) if nclave_u.strip() else ued.get("clave"), ued["id"])
                     )
                     conn.commit()
                     conn.close()
@@ -1256,7 +1302,7 @@ elif st.session_state.rol == "admin":
             rk = st.text_input("Resend API Key", value=cfg.get("resend_api_key", ""), type="password")
             rr = st.text_input("Remitente Resend", value=cfg.get("resend_remitente", "onboarding@resend.dev"))
             rp = st.text_input("Reply-To", value=cfg.get("resend_reply_to", ""))
-            ap = st.text_input("Clave Admin", value=cfg.get("admin_pass", "admin123"), type="password")
+            ap = st.text_input("Nueva Clave Admin (dejar vacio para conservar actual)", value="", type="password")
             lg = st.file_uploader("Logo Corporativo", type=["png", "jpg", "jpeg"])
 
             if st.form_submit_button("Guardar Configuracion"):
@@ -1266,7 +1312,7 @@ elif st.session_state.rol == "admin":
                     "UPDATE configuracion SET nombre_empresa=?,rif=?,direccion=?,telefono=?,color_primario=?,color_secundario=?,"
                     "logo_base64=?,admin_pass=?,banco_receptor=?,cuenta_receptora=?,pago_movil_tel=?,pago_movil_ci=?,"
                     "resend_api_key=?,resend_remitente=?,resend_reply_to=?",
-                    (ne, rf, dr, tl, cp, cs, lb64, ap, br, cr, pt, pc, rk.strip(), rr.strip(), rp.strip())
+                    (ne, rf, dr, tl, cp, cs, lb64, hash_clave(ap) if ap.strip() else cfg.get("admin_pass"), br, cr, pt, pc, rk.strip(), rr.strip(), rp.strip())
                 )
                 conn.commit()
                 conn.close()
