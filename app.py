@@ -1170,15 +1170,24 @@ elif st.session_state.rol == "admin":
             with st.form("f_ed_gasto"):
                 e1, e2, e3 = st.columns(3)
                 eg_per = e1.text_input("Periodo (MM/AAAA)", value=fmt_periodo(gsel["periodo"]))
-                eg_met = e2.selectbox("Como se Pago", METODOS_PAGO, index=METODOS_PAGO.index(gsel["metodo_pago"]) if gsel.get("metodo_pago") in METODOS_PAGO else 0)
-                eg_ref = e3.text_input("Referencia", value=gsel.get("referencia", ""))
-                eg_desc = st.text_input("Descripcion", value=gsel.get("descripcion", ""))
+                eg_cat = e2.selectbox("Categoria", CATEGORIAS_GASTO, index=CATEGORIAS_GASTO.index(gsel["categoria"]) if gsel.get("categoria") in CATEGORIAS_GASTO else 0)
+                eg_met = e3.selectbox("Como se Pago", METODOS_PAGO, index=METODOS_PAGO.index(gsel["metodo_pago"]) if gsel.get("metodo_pago") in METODOS_PAGO else 0)
+                ed1, ed2, ed3 = st.columns([2, 1, 1])
+                eg_desc = ed1.text_input("Descripcion", value=gsel.get("descripcion", ""))
+                eg_prov = ed2.text_input("Proveedor", value=gsel.get("proveedor", ""))
+                eg_ref = ed3.text_input("Referencia", value=gsel.get("referencia", ""))
                 e4, e5 = st.columns(2)
                 eg_bs = e4.number_input("Monto Bs.", value=float(gsel["monto"] or 0.0), format="%.2f")
                 eg_usd = e5.number_input("Monto USD", value=float(gsel["monto_usd"] or 0.0), format="%.2f")
                 b1, b2 = st.columns(2)
                 if b1.form_submit_button("Actualizar Gasto"):
-                    conn = get_conn(); conn.execute("UPDATE gastos SET periodo=?, metodo_pago=?, referencia=?, descripcion=?, monto=?, monto_usd=? WHERE id=?", (fmt_periodo(eg_per), eg_met, eg_ref, eg_desc, eg_bs, eg_usd, gsel["id"])); conn.commit(); conn.close(); st.success("Gasto actualizado."); limpiar_caches(); st.rerun()
+                    conn = get_conn()
+                    conn.execute("UPDATE gastos SET periodo=?, categoria=?, metodo_pago=?, referencia=?, descripcion=?, proveedor=?, monto=?, monto_usd=? WHERE id=?", (fmt_periodo(eg_per), eg_cat, eg_met, eg_ref, eg_desc, eg_prov, eg_bs, eg_usd, gsel["id"]))
+                    conn.commit()
+                    conn.close()
+                    limpiar_caches()
+                    st.success("Gasto actualizado.")
+                    st.rerun()
                 if b2.form_submit_button("Eliminar Gasto"):
                     conn = get_conn(); conn.execute("DELETE FROM gastos WHERE id=?", (gsel["id"],)); conn.commit(); conn.close(); st.warning("Gasto eliminado."); limpiar_caches(); st.rerun()
     elif sec_a == "Conciliacion Bancaria":
