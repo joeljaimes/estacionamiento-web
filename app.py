@@ -1,4 +1,4 @@
-﻿import streamlit as st
+import streamlit as st
 import libsql_experimental as libsql
 import pandas as pd
 import requests
@@ -1663,24 +1663,101 @@ elif st.session_state.rol == "admin":
         render_estado_resultado_ui(cfg, key_pref="adm")
 
     elif sec_a == "Conciliacion Bancaria":
-        fb = st.file_uploader("Estado de Cuenta Bancario (.xlsx / .csv)", type=["xlsx", "csv"])
+        st.subheader("Conciliacion Bancaria Inteligente (Cruce por Referencia y Monto)")
+        st.caption("Suba su estado de cuenta bancario (.xlsx / .csv) para cruzar referencias y montos antes de aprobar.")
+        fb = st.file_uploader("Estado de Cuenta Bancario (.xlsx / .csv)", type=["xlsx", "csv"], key="up_bco_concil")
         if fb:
-            dfb = pd.read_csv(fb, dtype=str) if fb.name.endswith(".csv") else pd.read_excel(fb, dtype=str)
-            st.dataframe(dfb.head(10), use_container_width=True)
-            cref = st.selectbox("Columna de Referencia", dfb.columns)
-            if st.button("Conciliar Automaticamente"):
-                refs = set(dfb[cref].dropna().astype(str).str.strip().tolist())
-                conn = get_conn()
-                pends = conn.execute("SELECT id, referencia FROM pagos WHERE estado='Pendiente'").fetchall()
-                conn.close()
-                cnt = 0
-                for p in pends:
-                    rp = str(p["referencia"]).strip()
-                    if any(rp in rb or rb in rp for rb in refs if len(rb) >= 4):
-                        aprobar_pago(p["id"], cfg)
-                        cnt += 1
-                st.success(f"Conciliados y aprobados: {cnt} pagos.")
+            try:
+                dfb = pd.read_csv(fb, dtype=str) if fb.name.lower().endswith(".csv") else pd.read_excel(fb, dtype=str)
+            except Exception as e:
+                st.error(f"Error al leer archivo: {e}")
+                dfb = pd.DataFrame()
+            if not dfb.empty:
+                with st.expander("Vista previa del extracto", expanded=False):
+                    st.dataframe(dfb.head(8), use_container_width=True, hide_index=True)
+                cols_b = list(dfb.columns)
+                idx_ref = next((i for i, c in enumerate(cols_b) if any(k in str(c).lower() for k in ["ref", "doc", "comp", "oper", "nro"])), 0)
+                idx_mto = next((i for i, c in enumerate(cols_b) if any(k in str(c).lower() for k in ["cred", "abon", "haber", "monto", "import", "valor", "depos"])), min(1, len(cols_b)-1))
+                idx_fch = next((i for i, c in enumerate(cols_b) if any(k in str(c).lower() for k in ["fech", "date", "dia"])), 0)
+                c1, c2, c3, c4 = st.columns([2, 2, 2, 1])
+                cref = c1.selectbox("Columna Referencia", cols_b, index=idx_ref)
+                cmto = c2.selectbox("Columna Monto / Abono (Bs.)", cols_b, index=idx_mto)
+                cfch = c3.selectbox("Columna Fecha (Opcional)", ["(Ninguna)"] + cols_b, index=idx_fch + 1)
+                tol_bs = c4.number_input("Tolerancia Bs.", min_value=0.0, value=0.50, step=0.10, format="%.2f")
+                def _parse_bs(val):
+                    s = str(val or "").strip()
+                    if not s or s.lower() == "nan": return 0.0
+                    neg = s.startswith("-") or (s.startswith("(") and s.endswith(")"))
+                    s = "".join(ch for ch in s if ch.isdigit() or ch in ".,")
+                    if not s: return 0.0
+                    if "," in s and "." in s:
+                        s = s.replace(".", "").replace(",", ".") if s.rfind(",") > s.rfind(".") else s.replace(",", "")
+                    elif "," in s:
+                        s = s.replace(".", "").replace(",", ".") if len(s.split(",")[-1]) == 2 else s.replace(",", "")
+                    try:
+                        return -float(s) if neg else float(s)
+                    except Exception: return 0.0
 
+                def _norm_ref(val):
+                    raw = str(val or "").strip().upper()
+                    if raw.endswith(".0"): raw = raw[:-2]
+                    digits = "".join(ch for ch in raw if ch.isdigit())
+                    return digits if len(digits) >= 4 else "".join(ch for ch in raw if ch.isalnum())
+
+                movs_banco = []
+                for _, row in dfb.iterrows():
+                    r_str = _norm_ref(row.get(cref, ""))
+                    m_val = _parse_bs(row.get(cmto, 0))
+                    f_val = str(row.get(cfch, "")).strip() if cfch != "(Ninguna)" else ""
+                    if len(r_str) >= 4 and m_val > 0:
+                        movs_banco.append({"ref": r_str, "monto": round(m_val, 2), "fecha": f_val})
+
+                conn = get_conn()
+                pends = [dict(r) for r in conn.execute("SELECT p.*, u.nombre AS nu, u.email AS eu, COALESCE(u.tipo_vehiculo,'Carro') AS tv FROM pagos p LEFT JOIN usuarios u ON p.usuario_id=u.id WHERE p.estado='Pendiente' ORDER BY p.id ASC").fetchall()]
+                conn.close()
+                st.info(f"Abonos validos en extracto: **{len(movs_banco)}** | Pagos pendientes: **{len(pends)}**")
+                if not pends:
+                    st.success("No hay pagos pendientes por validar.")
+                elif not movs_banco:
+                    st.warning("No se detectaron abonos positivos con referencia valida. Verifique las columnas.")
+                else:
+                    filas_match = []
+                    for p in pends:
+                        rp = _norm_ref(p.get("referencia", ""))
+                        mp = round(float(p.get("monto") or 0), 2)
+                        cands = [mb for mb in movs_banco if len(rp) >= 4 and (rp == mb["ref"] or rp.endswith(mb["ref"]) or mb["ref"].endswith(rp) or (len(rp) >= 5 and rp in mb["ref"]) or (len(mb["ref"]) >= 5 and mb["ref"] in rp))]
+                        if cands:
+                            mejor = min(cands, key=lambda x: abs(x["monto"] - mp))
+                            dif = round(mejor["monto"] - mp, 2)
+                            exacto = abs(dif) <= tol_bs
+                            filas_match.append({"Aprobar": exacto, "ID": p["id"], "Resultado Match": "Exacto (Ref + Monto)" if exacto else "Ref coincide / Dif. Monto", "Puesto": f"{p['puesto']} ({p['tv']})", "Propietario": p.get("nu") or "", "Periodo": p["periodo"], "Ref. Reportada": str(p["referencia"]), "Ref. Banco": mejor["ref"], "Fecha Banco": mejor["fecha"], "Reportado Bs.": mp, "Banco Bs.": mejor["monto"], "Diferencia Bs.": dif, "USD": round(float(p.get("monto_usd") or 0), 2)})
+                        else:
+                            filas_match.append({"Aprobar": False, "ID": p["id"], "Resultado Match": "Sin coincidencia en extracto", "Puesto": f"{p['puesto']} ({p['tv']})", "Propietario": p.get("nu") or "", "Periodo": p["periodo"], "Ref. Reportada": str(p["referencia"]), "Ref. Banco": "-", "Fecha Banco": "-", "Reportado Bs.": mp, "Banco Bs.": 0.0, "Diferencia Bs.": -mp, "USD": round(float(p.get("monto_usd") or 0), 2)})
+                    df_res = pd.DataFrame(filas_match)
+                    k1, k2, k3 = st.columns(3)
+                    k1.metric("Coincidencia Exacta", int((df_res["Resultado Match"] == "Exacto (Ref + Monto)").sum()))
+                    k2.metric("Diferencia de Monto", int((df_res["Resultado Match"] == "Ref coincide / Dif. Monto").sum()))
+                    k3.metric("Sin Coincidencia", int((df_res["Resultado Match"] == "Sin coincidencia en extracto").sum()))
+                    solo_coinc = st.checkbox("Mostrar solo pagos con coincidencia en el banco", value=False)
+                    df_mostrar = df_res[df_res["Resultado Match"] != "Sin coincidencia en extracto"].copy() if solo_coinc else df_res.copy()
+                    df_edit = st.data_editor(df_mostrar, use_container_width=True, hide_index=True, disabled=["ID", "Resultado Match", "Puesto", "Propietario", "Periodo", "Ref. Reportada", "Ref. Banco", "Fecha Banco", "Reportado Bs.", "Banco Bs.", "Diferencia Bs.", "USD"])
+                    ids_ap = df_edit[df_edit["Aprobar"] == True]["ID"].tolist()
+                    b1, b2 = st.columns([2, 1])
+                    if b1.button(f"Aprobar {len(ids_ap)} Pago(s) y Enviar Recibos", type="primary", disabled=len(ids_ap) == 0, use_container_width=True):
+                        ok_c, errs = 0, []
+                        prog = st.progress(0)
+                        for idx_p, pid_s in enumerate(ids_ap):
+                            ok_a, msg_a = aprobar_pago(int(pid_s), cfg)
+                            if ok_a: ok_c += 1
+                            else: errs.append(f"ID #{pid_s}: {msg_a}")
+                            prog.progress((idx_p + 1) / len(ids_ap))
+                        limpiar_caches()
+                        st.success(f"Conciliacion completada: {ok_c} pago(s) aprobados y recibos enviados.")
+                        if errs: st.warning(" | ".join(errs))
+                        st.rerun()
+                    buf_c = io.BytesIO()
+                    with pd.ExcelWriter(buf_c, engine="openpyxl") as w: df_res.to_excel(w, index=False, sheet_name="Conciliacion")
+                    b2.download_button("Exportar Resultado (.xlsx)", buf_c.getvalue(), f"Conciliacion_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", use_container_width=True)
     elif sec_a == "Configuracion":
         with st.form("f_cfg"):
             c1, c2 = st.columns(2)
