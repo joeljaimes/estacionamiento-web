@@ -783,20 +783,7 @@ elif st.session_state.rol == "admin":
         sbs_tot = sum(float(x["saldo"] or 0) for x in res_u_list)
         susd_tot = sum(float(x["saldo_usd"] or 0) for x in res_u_list)
         df_moro = pd.DataFrame([{"Puesto": x["puesto"], "Vehiculo": x["tv"], "Propietario": x["nombre"], "Cedula": x["cedula"], "Telefono": x["telefono"], "Correo": x["email"], "Deuda Ini USD": x["deuda_inicial_usd"], "Saldo Bs.": x["saldo"], "Saldo USD": x["saldo_usd"]} for x in res_u_list])
-        if False:
-            conn = get_conn()
-            ru = None
-        cc = conn.execute("SELECT COUNT(*) AS c FROM usuarios WHERE activo=1 AND COALESCE(tipo_vehiculo,'Carro')='Carro'").fetchone()["c"]
-        cm = conn.execute("SELECT COUNT(*) AS c FROM usuarios WHERE activo=1 AND tipo_vehiculo='Moto'").fetchone()["c"]
-        pp = conn.execute("SELECT COUNT(*) AS c FROM pagos WHERE estado='Pendiente'").fetchone()["c"]
-        df_moro = leer_df(
-            "SELECT puesto AS Puesto, COALESCE(tipo_vehiculo,'Carro') AS Vehiculo, nombre AS Propietario, "
-            "cedula AS Cedula, telefono AS Telefono, email AS Correo, deuda_inicial_usd AS 'Deuda Ini USD', "
-            "saldo AS 'Saldo Bs.', saldo_usd AS 'Saldo USD' "
-            "FROM usuarios WHERE activo=1 ORDER BY saldo_usd DESC, puesto ASC",
-            conn
-        )
-        conn.close()
+
 
         m1, m2, m3, m4 = st.columns(4)
         m1.metric("Puestos Activos", f"{cnt_u} ({cc} Carros / {cm} Motos)")
