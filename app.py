@@ -1295,6 +1295,48 @@ elif st.session_state.rol == "admin":
                 st.success(f"Importacion lista: {ins} puestos agregados, {om} omitidos (ya existian).")
                 limpiar_caches(); st.rerun()
 
+        with st.expander("4. Eliminar Puestos por Lotes (Seleccion Multiple)"):
+            st.warning("Atencion: Esta accion eliminara los puestos seleccionados junto con sus mensualidades y pagos asociados.")
+            conn = get_conn()
+            u_lote_raw = [dict(r) for r in conn.execute("SELECT id, puesto, COALESCE(tipo_vehiculo,'Carro') AS tv, nombre FROM usuarios ORDER BY puesto ASC").fetchall()]
+            conn.close()
+            if u_lote_raw:
+                filtro_lote = st.radio(
+                    "Filtro rapido de lista",
+                    ["Todos", "Solo Motos (M-01..M-50)", "Solo Carros", "Solo Motos sin asignar ('Propietario Moto')"],
+                    horizontal=True
+                )
+                if filtro_lote == "Solo Motos (M-01..M-50)":
+                    u_lote_f = [u for u in u_lote_raw if u["tv"] == "Moto"]
+                elif filtro_lote == "Solo Carros":
+                    u_lote_f = [u for u in u_lote_raw if u["tv"] == "Carro"]
+                elif filtro_lote == "Solo Motos sin asignar ('Propietario Moto')":
+                    u_lote_f = [u for u in u_lote_raw if u["tv"] == "Moto" and str(u["nombre"]).startswith("Propietario Moto")]
+                else:
+                    u_lote_f = u_lote_raw
+
+                ops_lote = {f"{u['puesto']} ({u['tv']}) - {u['nombre']}": u["id"] for u in u_lote_f}
+                sel_all_lote = st.checkbox(f"Seleccionar todos los de esta lista ({len(ops_lote)} puestos)")
+                seleccionados = st.multiselect(
+                    "Puestos a eliminar",
+                    options=list(ops_lote.keys()),
+                    default=list(ops_lote.keys()) if sel_all_lote else []
+                )
+                if seleccionados:
+                    chk_conf_lote = st.checkbox(f"Confirmo que deseo eliminar permanentemente {len(seleccionados)} puesto(s)")
+                    if st.button(f"Eliminar {len(seleccionados)} Puesto(s) Seleccionados", type="primary", disabled=not chk_conf_lote):
+                        ids_del = [ops_lote[k] for k in seleccionados]
+                        conn = get_conn()
+                        for uid_d in ids_del:
+                            conn.execute("DELETE FROM mensualidades WHERE usuario_id=?", (uid_d,))
+                            conn.execute("DELETE FROM pagos WHERE usuario_id=?", (uid_d,))
+                            conn.execute("DELETE FROM usuarios WHERE id=?", (uid_d,))
+                        conn.commit()
+                        conn.close()
+                        limpiar_caches()
+                        st.success(f"Se eliminaron {len(ids_del)} puesto(s) correctamente.")
+                        st.rerun()
+
         fc1, fc2 = st.columns([2, 1])
         bq = fc1.text_input("Buscar puesto, nombre o cedula").strip().lower()
         ft = fc2.selectbox("Filtrar Vehiculo", ["Todos", "Carro", "Moto"])
