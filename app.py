@@ -283,9 +283,22 @@ def init_db():
     ]:
         cur.execute(idx)
 
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_gas_per ON gastos(periodo)")
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_gas_cat ON gastos(categoria)")
     conn.commit()
     conn.close()
     return True
+
+@st.cache_data(ttl=60, show_spinner=False)
+def cached_query(sql, params=()):
+    conn = get_conn()
+    rows = [dict(r) for r in conn.execute(sql, params).fetchall()]
+    conn.close()
+    return rows
+
+def limpiar_caches():
+    cached_query.clear()
+    get_config.clear()
 
 
 @st.cache_data(ttl=120)
@@ -571,7 +584,7 @@ with st.sidebar:
                 if u:
                     st.session_state.rol = "usuario"
                     st.session_state.usuario_actual = u["id"]
-                    st.rerun()
+                    limpiar_caches(); st.rerun()
                 else:
                     st.error("Puesto o clave incorrectos.")
         else:
@@ -579,7 +592,7 @@ with st.sidebar:
             if st.button("Ingresar como Administrador", use_container_width=True):
                 if ap_in == cfg.get("admin_pass", "admin123"):
                     st.session_state.rol = "admin"
-                    st.rerun()
+                    limpiar_caches(); st.rerun()
                 else:
                     st.error("Clave incorrecta.")
     else:
@@ -587,7 +600,7 @@ with st.sidebar:
         if st.button("Cerrar Sesion", use_container_width=True):
             st.session_state.rol = None
             st.session_state.usuario_actual = None
-            st.rerun()
+            limpiar_caches(); st.rerun()
 
 if st.session_state.rol is None:
     st.info("Inicie sesion en el panel izquierdo para gestionar puestos, cuotas, pagos y recibos.")
@@ -605,7 +618,7 @@ elif st.session_state.rol == "usuario":
     conn.close()
     if not u_row:
         st.session_state.rol = None
-        st.rerun()
+        limpiar_caches(); st.rerun()
     usr = dict(u_row)
 
     st.subheader(f"Bienvenido, {usr['nombre']} — Puesto {usr['puesto']} ({usr.get('tipo_vehiculo') or 'Carro'})")
@@ -699,10 +712,8 @@ elif st.session_state.rol == "usuario":
 
     with t4:
         st.markdown("#### Estado de Resultado (Ingresos vs. Egresos)")
-        conn = get_conn()
-        df_ing = leer_df("SELECT periodo, monto, monto_usd FROM pagos WHERE estado='Aprobado'", conn)
-        df_egr = leer_df("SELECT fecha, periodo, categoria, descripcion, proveedor, metodo_pago, referencia, monto, monto_usd FROM gastos", conn)
-        conn.close()
+        df_ing = pd.DataFrame(cached_query("SELECT periodo, monto, monto_usd FROM pagos WHERE estado='Aprobado'"))
+        df_egr = pd.DataFrame(cached_query("SELECT fecha, periodo, categoria, descripcion, proveedor, metodo_pago, referencia, monto, monto_usd FROM gastos"))
         for df_tmp in (df_ing, df_egr):
             if not df_tmp.empty:
                 df_tmp["periodo_norm"] = df_tmp["periodo"].apply(fmt_periodo)
@@ -795,7 +806,7 @@ elif st.session_state.rol == "admin":
                 if ok and tw > 0:
                     guardar_tasa_bcv(tw, fw)
                     st.success(f"Actualizada ({fw}): Bs. {tw:,.2f}")
-                    st.rerun()
+                    limpiar_caches(); st.rerun()
                 else:
                     st.error(fw)
         with c2:
@@ -804,7 +815,7 @@ elif st.session_state.rol == "admin":
                 if st.form_submit_button("Guardar Tasa"):
                     guardar_tasa_bcv(tm, "Manual")
                     st.success("Tasa guardada.")
-                    st.rerun()
+                    limpiar_caches(); st.rerun()
 
         conn = get_conn()
         dft = leer_df("SELECT fecha AS Fecha, tasa AS 'Tasa Bs.', fuente AS Fuente FROM historial_tasas ORDER BY id DESC LIMIT 20", conn)
@@ -842,7 +853,7 @@ elif st.session_state.rol == "admin":
                             conn.commit()
                             conn.close()
                             st.success(f"Puesto {pn} creado.")
-                            st.rerun()
+                            limpiar_caches(); st.rerun()
                         except Exception:
                             st.error("Ese puesto ya existe.")
 
@@ -892,15 +903,13 @@ elif st.session_state.rol == "admin":
                 conn.commit()
                 conn.close()
                 st.success(f"Importacion lista: {ins} puestos agregados, {om} omitidos (ya existian).")
-                st.rerun()
+                limpiar_caches(); st.rerun()
 
         fc1, fc2 = st.columns([2, 1])
         bq = fc1.text_input("Buscar puesto, nombre o cedula").strip().lower()
         ft = fc2.selectbox("Filtrar Vehiculo", ["Todos", "Carro", "Moto"])
 
-        conn = get_conn()
-        ulista = [dict(u) for u in conn.execute("SELECT * FROM usuarios ORDER BY puesto ASC").fetchall()]
-        conn.close()
+        ulista = cached_query("SELECT * FROM usuarios ORDER BY puesto ASC")
 
         if ulista:
             for u in ulista:
@@ -937,7 +946,7 @@ elif st.session_state.rol == "admin":
                     conn.close()
                     recalcular_saldo_usuario(ued["id"])
                     st.success("Puesto actualizado.")
-                    st.rerun()
+                    limpiar_caches(); st.rerun()
 
     with t_fac:
         tbcv = float(cfg.get("tasa_bcv") or 1.0)
@@ -997,10 +1006,8 @@ elif st.session_state.rol == "admin":
                     st.success(f"Facturado {per_f}: {cc} Carros, {cm} Motos ({om} omitidos por duplicado).")
         st.divider()
         st.subheader("Gestion Manual de Deudas (Crear / Editar / Eliminar)")
-        conn = get_conn()
-        u_act = [dict(u) for u in conn.execute("SELECT id, puesto, nombre FROM usuarios WHERE activo=1 ORDER BY puesto").fetchall()]
-        deudas_list = [dict(m) for m in conn.execute("SELECT * FROM mensualidades ORDER BY id DESC LIMIT 250").fetchall()]
-        conn.close()
+        u_act = cached_query("SELECT id, puesto, nombre FROM usuarios WHERE activo=1 ORDER BY puesto")
+        deudas_list = cached_query("SELECT * FROM mensualidades ORDER BY id DESC LIMIT 250")
         with st.expander("1. Crear Deuda Manual Individual"):
             if u_act:
                 ops_u = {f"{u['puesto']} - {u['nombre']}": u for u in u_act}
@@ -1017,7 +1024,7 @@ elif st.session_state.rol == "admin":
                         conn = get_conn()
                         conn.execute("INSERT INTO mensualidades (usuario_id,puesto,periodo,monto,monto_usd,tasa_aplicada,descripcion,fecha_emision,pagado) VALUES (?,?,?,?,?,?,?,?,0)", (usel["id"], usel["puesto"], fmt_periodo(per_m), v_bs, v_usd, tbcv, desc_m, datetime.now().strftime("%d/%m/%Y")))
                         conn.commit(); conn.close(); recalcular_saldo_usuario(usel["id"])
-                        st.success("Deuda manual registrada."); st.rerun()
+                        st.success("Deuda manual registrada."); limpiar_caches(); st.rerun()
         if deudas_list:
             ops_d = {f"#{d['id']} | Puesto {d['puesto']} | {fmt_periodo(d['periodo'])} | $ {float(d['monto_usd']):,.2f} - {d['descripcion']}": d for d in deudas_list}
             dsel = ops_d[st.selectbox("2. Seleccionar Deuda para Editar o Eliminar", list(ops_d.keys()))]
@@ -1032,11 +1039,11 @@ elif st.session_state.rol == "admin":
                 if col_b1.form_submit_button("Actualizar Deuda"):
                     conn = get_conn(); conn.execute("UPDATE mensualidades SET periodo=?, monto=?, monto_usd=?, descripcion=?, pagado=? WHERE id=?", (fmt_periodo(ed_per), ed_bs, ed_usd, ed_desc, 1 if ed_pag == "Pagado" else 0, dsel["id"])); conn.commit(); conn.close()
                     if dsel.get("usuario_id"): recalcular_saldo_usuario(dsel["usuario_id"])
-                    st.success("Deuda actualizada."); st.rerun()
+                    st.success("Deuda actualizada."); limpiar_caches(); st.rerun()
                 if col_b2.form_submit_button("Eliminar Deuda"):
                     conn = get_conn(); conn.execute("DELETE FROM mensualidades WHERE id=?", (dsel["id"],)); conn.commit(); conn.close()
                     if dsel.get("usuario_id"): recalcular_saldo_usuario(dsel["usuario_id"])
-                    st.warning("Deuda eliminada."); st.rerun()
+                    st.warning("Deuda eliminada."); limpiar_caches(); st.rerun()
 
     with t_pag:
         vp1, vp2, vp3 = st.columns(3)
@@ -1078,19 +1085,17 @@ elif st.session_state.rol == "admin":
                             st.success(msg)
                         else:
                             st.error(msg)
-                        st.rerun()
+                        limpiar_caches(); st.rerun()
                     mot = c2.text_input("Motivo rechazo", key=f"m_{pr['id']}")
                     if c2.button("Rechazar", key=f"r_{pr['id']}"):
                         ok, msg = rechazar_pago(pr["id"], mot.strip() or "Referencia no verificada.", cfg)
                         st.warning(msg)
-                        st.rerun()
+                        limpiar_caches(); st.rerun()
 
     with t_gas:
         st.subheader("Control y Totalizacion de Gastos por Periodo")
         tbcv = float(cfg.get("tasa_bcv") or 1.0)
-        conn = get_conn()
-        gastos_db = [dict(g) for g in conn.execute("SELECT * FROM gastos ORDER BY id DESC").fetchall()]
-        conn.close()
+        gastos_db = cached_query("SELECT * FROM gastos ORDER BY id DESC")
         per_f_g = st.text_input("Filtrar Gastos por Periodo (MM/AAAA)", value=datetime.now().strftime("%m/%Y")).strip()
         g_filt = [g for g in gastos_db if not per_f_g or fmt_periodo(per_f_g) == fmt_periodo(g["periodo"])]
         c1, c2 = st.columns(2)
@@ -1115,7 +1120,7 @@ elif st.session_state.rol == "admin":
                 if st.form_submit_button("Guardar Gasto"):
                     g_bs = round(gmto, 2) if gmon == "BS" else round(gmto * tbcv, 2)
                     g_usd = round(gmto / tbcv, 2) if gmon == "BS" else round(gmto, 2)
-                    conn = get_conn(); conn.execute("INSERT INTO gastos (fecha,periodo,categoria,descripcion,proveedor,metodo_pago,referencia,moneda,monto,monto_usd,tasa_aplicada) VALUES (?,?,?,?,?,?,?,?,?,?,?)", (gfch.strftime("%d/%m/%Y"), fmt_periodo(gper), gcat, gdesc, gprov, gmet, gref, gmon, g_bs, g_usd, tbcv)); conn.commit(); conn.close(); st.success("Gasto registrado."); st.rerun()
+                    conn = get_conn(); conn.execute("INSERT INTO gastos (fecha,periodo,categoria,descripcion,proveedor,metodo_pago,referencia,moneda,monto,monto_usd,tasa_aplicada) VALUES (?,?,?,?,?,?,?,?,?,?,?)", (gfch.strftime("%d/%m/%Y"), fmt_periodo(gper), gcat, gdesc, gprov, gmet, gref, gmon, g_bs, g_usd, tbcv)); conn.commit(); conn.close(); st.success("Gasto registrado."); limpiar_caches(); st.rerun()
         if gastos_db:
             ops_g = {f"#{g['id']} | {fmt_fecha(g['fecha'])} ({fmt_periodo(g['periodo'])}) | $ {float(g['monto_usd']):,.2f} - {g['descripcion']}": g for g in gastos_db}
             gsel = ops_g[st.selectbox("2. Editar o Eliminar Gasto", list(ops_g.keys()))]
@@ -1130,9 +1135,9 @@ elif st.session_state.rol == "admin":
                 eg_usd = e5.number_input("Monto USD", value=float(gsel["monto_usd"] or 0.0), format="%.2f")
                 b1, b2 = st.columns(2)
                 if b1.form_submit_button("Actualizar Gasto"):
-                    conn = get_conn(); conn.execute("UPDATE gastos SET periodo=?, metodo_pago=?, referencia=?, descripcion=?, monto=?, monto_usd=? WHERE id=?", (fmt_periodo(eg_per), eg_met, eg_ref, eg_desc, eg_bs, eg_usd, gsel["id"])); conn.commit(); conn.close(); st.success("Gasto actualizado."); st.rerun()
+                    conn = get_conn(); conn.execute("UPDATE gastos SET periodo=?, metodo_pago=?, referencia=?, descripcion=?, monto=?, monto_usd=? WHERE id=?", (fmt_periodo(eg_per), eg_met, eg_ref, eg_desc, eg_bs, eg_usd, gsel["id"])); conn.commit(); conn.close(); st.success("Gasto actualizado."); limpiar_caches(); st.rerun()
                 if b2.form_submit_button("Eliminar Gasto"):
-                    conn = get_conn(); conn.execute("DELETE FROM gastos WHERE id=?", (gsel["id"],)); conn.commit(); conn.close(); st.warning("Gasto eliminado."); st.rerun()
+                    conn = get_conn(); conn.execute("DELETE FROM gastos WHERE id=?", (gsel["id"],)); conn.commit(); conn.close(); st.warning("Gasto eliminado."); limpiar_caches(); st.rerun()
     with t_bco:
         fb = st.file_uploader("Estado de Cuenta Bancario (.xlsx / .csv)", type=["xlsx", "csv"])
         if fb:
@@ -1188,7 +1193,7 @@ elif st.session_state.rol == "admin":
                 conn.close()
                 get_config.clear()
                 st.success("Configuracion guardada.")
-                st.rerun()
+                limpiar_caches(); st.rerun()
 
         cp_mail = st.text_input("Correo para prueba")
         if st.button("Probar Correo"):
