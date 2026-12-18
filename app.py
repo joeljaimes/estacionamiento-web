@@ -415,6 +415,108 @@ def recalcular_saldo_usuario(uid):
     conn.close()
 
 
+def generar_estado_resultado_pdf(etiqueta_per, t_ing_bs, t_ing_usd, t_egr_bs, t_egr_usd, ing_df, egr_df, cfg):
+    buf = io.BytesIO()
+    c = canvas.Canvas(buf, pagesize=letter)
+    w, h = letter
+    try:
+        c.setFillColor(colors.HexColor(cfg.get("color_primario") or "#1E3A8A"))
+    except Exception:
+        c.setFillColor(colors.darkblue)
+    c.rect(40, h - 105, w - 80, 65, fill=1, stroke=0)
+    c.setFillColor(colors.white)
+    c.setFont("Helvetica-Bold", 14)
+    c.drawString(55, h - 65, str(cfg.get("nombre_empresa", "Administradora Estacionamiento C.A.")))
+    c.setFont("Helvetica", 9)
+    c.drawString(55, h - 81, f"RIF: {cfg.get('rif', '')} | {cfg.get('direccion', '')}")
+    c.setFont("Helvetica-Bold", 11)
+    c.drawRightString(w - 55, h - 68, "RELACION CONTABLE INGRESOS Y EGRESOS")
+    c.setFont("Helvetica", 9)
+    c.drawRightString(w - 55, h - 84, etiqueta_per)
+    c.setFillColor(colors.black)
+    y = h - 135
+    c.setFont("Helvetica-Bold", 11)
+    c.drawString(50, y, "1. RESUMEN CONTABLE CONSOLIDADO")
+    c.line(50, y - 4, w - 50, y - 4)
+    y -= 24
+    res_bs, res_usd = round(t_ing_bs - t_egr_bs, 2), round(t_ing_usd - t_egr_usd, 2)
+    filas = [
+        ("(+) TOTAL INGRESOS DEL PERIODO", f"Bs. {t_ing_bs:,.2f}", f"$ {t_ing_usd:,.2f}"),
+        ("(-) TOTAL EGRESOS DEL PERIODO", f"Bs. -{t_egr_bs:,.2f}", f"$ -{t_egr_usd:,.2f}"),
+        ("(=) RESULTADO NETO (SUPERAVIT / DEFICIT)", f"Bs. {res_bs:,.2f}", f"$ {res_usd:,.2f}")
+    ]
+    for idx_f, (lbl, vbs, vusd) in enumerate(filas):
+        c.setFont("Helvetica-Bold" if idx_f == 2 else "Helvetica", 10)
+        c.drawString(55, y, lbl)
+        c.drawRightString(w - 165, y, vbs)
+        c.drawRightString(w - 55, y, vusd)
+        y -= 20
+    y -= 14
+    c.setFont("Helvetica-Bold", 11)
+    c.drawString(50, y, "2. DETALLE DE INGRESOS COBRADOS")
+    c.line(50, y - 4, w - 50, y - 4)
+    y -= 18
+    c.setFont("Helvetica-Bold", 8)
+    c.drawString(50, y, "Fecha")
+    c.drawString(105, y, "Puesto / Propietario")
+    c.drawString(265, y, "Metodo / Ref.")
+    c.drawRightString(w - 115, y, "Monto Bs.")
+    c.drawRightString(w - 50, y, "Monto USD")
+    y -= 14
+    c.setFont("Helvetica", 8)
+    if ing_df is not None and not ing_df.empty:
+        for _, r in ing_df.iterrows():
+            if y < 65:
+                c.showPage()
+                y = h - 55
+                c.setFont("Helvetica", 8)
+            c.drawString(50, y, fmt_fecha(r.get("fecha_pago", ""))[:10])
+            c.drawString(105, y, f"{r.get('puesto', '')} - {str(r.get('propietario', ''))}"[:30])
+            c.drawString(265, y, f"{r.get('metodo', '')} ({r.get('referencia', '')})"[:24])
+            c.drawRightString(w - 115, y, f"{float(r.get('monto', 0)):,.2f}")
+            c.drawRightString(w - 50, y, f"$ {float(r.get('monto_usd', 0)):,.2f}")
+            y -= 13
+    else:
+        c.drawString(55, y, "Sin ingresos aprobados en este periodo.")
+        y -= 14
+    y -= 14
+    if y < 95:
+        c.showPage()
+        y = h - 55
+    c.setFont("Helvetica-Bold", 11)
+    c.drawString(50, y, "3. DETALLE DE EGRESOS / GASTOS PAGADOS")
+    c.line(50, y - 4, w - 50, y - 4)
+    y -= 18
+    c.setFont("Helvetica-Bold", 8)
+    c.drawString(50, y, "Fecha")
+    c.drawString(105, y, "Categoria")
+    c.drawString(235, y, "Descripcion / Pago")
+    c.drawRightString(w - 115, y, "Monto Bs.")
+    c.drawRightString(w - 50, y, "Monto USD")
+    y -= 14
+    c.setFont("Helvetica", 8)
+    if egr_df is not None and not egr_df.empty:
+        for _, r in egr_df.iterrows():
+            if y < 65:
+                c.showPage()
+                y = h - 55
+                c.setFont("Helvetica", 8)
+            c.drawString(50, y, fmt_fecha(r.get("fecha", ""))[:10])
+            c.drawString(105, y, str(r.get("categoria", ""))[:22])
+            c.drawString(235, y, f"{str(r.get('descripcion', ''))[:24]} ({r.get('metodo_pago', '')})")
+            c.drawRightString(w - 115, y, f"{float(r.get('monto', 0)):,.2f}")
+            c.drawRightString(w - 50, y, f"$ {float(r.get('monto_usd', 0)):,.2f}")
+            y -= 13
+    else:
+        c.drawString(55, y, "Sin egresos registrados en este periodo.")
+    c.setFont("Helvetica-Oblique", 8)
+    c.setFillColor(colors.dimgray)
+    c.drawString(50, 38, f"Generado el {datetime.now().strftime('%d/%m/%Y %H:%M')} | Tasa BCV: Bs. {float(cfg.get('tasa_bcv') or 1.0):,.2f}")
+    c.showPage()
+    c.save()
+    buf.seek(0)
+    return buf.getvalue()
+
 def render_estado_resultado_ui(cfg, key_pref="usr"):
     st.markdown("#### Relacion Contable de Ingresos y Egresos")
     df_ing = pd.DataFrame(cached_query("SELECT p.fecha_pago, p.periodo, p.puesto, COALESCE(u.nombre,'') AS propietario, p.metodo, p.referencia, p.numero_recibo, p.monto, p.monto_usd FROM pagos p LEFT JOIN usuarios u ON p.usuario_id=u.id WHERE p.estado='Aprobado' ORDER BY p.id DESC"))
