@@ -808,7 +808,6 @@ section[data-testid="stSidebar"] {{
     font-size: 0.88rem;
     opacity: 0.95;
 }}
-/* Tarjetas de Metricas estilo SAP Tile */
 div[data-testid="stMetric"] {{
     background-color: #FFFFFF;
     border: 1px solid #D9D9D9;
@@ -827,7 +826,6 @@ div[data-testid="stMetricValue"] {{
     color: #0854A0;
     font-weight: 700;
 }}
-/* Botones estilo SAP */
 .stButton > button[kind="primary"], div[data-testid="stFormSubmitButton"] > button {{
     background-color: #0A6ED1 !important;
     color: #FFFFFF !important;
@@ -844,7 +842,6 @@ div[data-testid="stMetricValue"] {{
     border: 1px solid #0A6ED1;
     border-radius: 4px;
 }}
-/* Formularios y Contenedores */
 div[data-testid="stForm"], div[data-testid="stExpander"] {{
     background-color: #FFFFFF;
     border: 1px solid #D9D9D9;
