@@ -358,12 +358,18 @@ def guardar_tasa_bcv(nueva_tasa, fuente="Manual"):
 def recalcular_saldo_usuario(uid):
     conn = get_conn()
     cur = conn.cursor()
+    rc = cur.execute("SELECT tasa_bcv FROM configuracion LIMIT 1").fetchone()
+    tasa = float(rc["tasa_bcv"] or 1.0) if rc else 1.0
     u = cur.execute("SELECT deuda_inicial, deuda_inicial_usd FROM usuarios WHERE id = ?", (uid,)).fetchone()
     if u:
         c = cur.execute("SELECT COALESCE(SUM(monto),0) AS tbs, COALESCE(SUM(monto_usd),0) AS tusd FROM mensualidades WHERE usuario_id = ?", (uid,)).fetchone()
         a = cur.execute("SELECT COALESCE(SUM(monto),0) AS pbs, COALESCE(SUM(monto_usd),0) AS pusd FROM pagos WHERE usuario_id = ? AND estado = 'Aprobado'", (uid,)).fetchone()
-        s_bs = round(float(u["deuda_inicial"] or 0) + float(c["tbs"]) - float(a["pbs"]), 2)
         s_usd = round(float(u["deuda_inicial_usd"] or 0) + float(c["tusd"]) - float(a["pusd"]), 2)
+        if abs(s_usd) <= 0.02:
+            s_usd = 0.0
+            s_bs = 0.0
+        else:
+            s_bs = round(s_usd * tasa, 2)
         cur.execute("UPDATE usuarios SET saldo = ?, saldo_usd = ? WHERE id = ?", (s_bs, s_usd, uid))
         conn.commit()
     conn.close()
@@ -802,6 +808,16 @@ elif st.session_state.rol == "admin":
             buf_xl = io.BytesIO()
             with pd.ExcelWriter(buf_xl, engine="openpyxl") as writer:
                 df_ver.to_excel(writer, index=False, sheet_name="Cobranza")
+            if st.button("Sincronizar Todos los Saldos con Tasa BCV Actual"):
+                conn = get_conn()
+                all_u = [r["id"] for r in conn.execute("SELECT id FROM usuarios").fetchall()]
+                conn.close()
+                for uid_x in all_u:
+                    recalcular_saldo_usuario(uid_x)
+                limpiar_caches()
+                st.success("Todos los saldos fueron sincronizados.")
+                st.rerun()
+
             st.download_button(
                 "Descargar Reporte en Excel (.xlsx)",
                 buf_xl.getvalue(),
@@ -1134,6 +1150,17 @@ elif st.session_state.rol == "admin":
                         ok, msg = rechazar_pago(pr["id"], mot.strip() or "Referencia no verificada.", cfg)
                         st.warning(msg)
                         limpiar_caches(); st.rerun()
+                else:
+                    if st.button("Anular / Eliminar este Pago y Recalcular Saldo", key=f"delp_{pr['id']}"):
+                        conn = get_conn()
+                        conn.execute("DELETE FROM pagos WHERE id=?", (pr["id"],))
+                        conn.commit()
+                        conn.close()
+                        if pr.get("usuario_id"):
+                            recalcular_saldo_usuario(pr["usuario_id"])
+                        limpiar_caches()
+                        st.warning("Pago eliminado y saldo recalculado.")
+                        st.rerun()
 
     elif sec_a == "Gastos y Egresos":
         st.subheader("Control y Totalizacion de Gastos por Periodo")
