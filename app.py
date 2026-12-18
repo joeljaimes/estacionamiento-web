@@ -582,6 +582,22 @@ def render_estado_resultado_ui(cfg, key_pref="usr"):
         if not df_egr_show.empty: df_egr_show.to_excel(w, index=False, sheet_name="Egresos")
     dl2.download_button("Descargar Relacion Contable (Excel)", buf_xl.getvalue(), f"Relacion_Contable_{anio_s}_{key_pref}.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", key=f"dl_xl_er_{key_pref}")
 
+def comprimir_comprobante(uploaded_file):
+    if not uploaded_file:
+        return ""
+    try:
+        from PIL import Image
+        img = Image.open(uploaded_file).convert("L")
+        w, h = img.size
+        if w > 700:
+            nh = int(h * (700 / float(w)))
+            img = img.resize((700, nh))
+        buf = io.BytesIO()
+        img.save(buf, format="JPEG", quality=45, optimize=True)
+        return "IMG_B64:" + base64.b64encode(buf.getvalue()).decode("utf-8")
+    except Exception:
+        return ""
+
 def generar_recibo_pdf(p, u, cfg):
     buf = io.BytesIO()
     c = canvas.Canvas(buf, pagesize=letter)
@@ -702,7 +718,7 @@ def aprobar_pago(pid, cfg):
 
     rec = p["numero_recibo"] or f"REC-{pid:05d}"
     cur.execute(
-        "UPDATE pagos SET estado='Aprobado', motivo_rechazo='', fecha_revision=?, numero_recibo=? WHERE id=?",
+        "UPDATE pagos SET estado='Aprobado', motivo_rechazo='', fecha_revision=?, numero_recibo=?, comprobante_url='' WHERE id=?",
         (datetime.now().strftime("%Y-%m-%d %H:%M"), rec, pid)
     )
     cur.execute(
@@ -734,7 +750,7 @@ def rechazar_pago(pid, motivo, cfg):
         return False, "Pago no encontrado."
     u = cur.execute("SELECT * FROM usuarios WHERE id=?", (p["usuario_id"],)).fetchone()
     cur.execute(
-        "UPDATE pagos SET estado='Rechazado', motivo_rechazo=?, fecha_revision=? WHERE id=?",
+        "UPDATE pagos SET estado='Rechazado', motivo_rechazo=?, fecha_revision=?, comprobante_url='' WHERE id=?",
         (motivo, datetime.now().strftime("%Y-%m-%d %H:%M"), pid)
     )
     conn.commit()
@@ -883,19 +899,18 @@ elif st.session_state.rol == "usuario":
 
     elif sec_u == "Reportar Pago":
         st.caption(f"Receptor: {cfg.get('banco_receptor')} | {cfg.get('cuenta_receptora')} | PM: {cfg.get('pago_movil_tel')} ({cfg.get('pago_movil_ci')})")
-        with st.form("f_rep_pago"):
+        with st.form("f_rep_pago", clear_on_submit=True):
             ca, cb = st.columns(2)
-            per_p = ca.text_input("Periodo (YYYY-MM)", value=datetime.now().strftime("%Y-%m"))
+            per_p = ca.text_input("Periodo (MM/AAAA)", value=datetime.now().strftime("%m/%Y"))
             mon_p = ca.selectbox("Moneda", ["BS", "USD"])
             mto_p = ca.number_input("Monto Pagado", min_value=0.01, step=1.0, format="%.2f")
-            met_p = cb.selectbox("Metodo", ["Transferencia", "Pago Movil", "Efectivo USD", "Zelle"])
+            met_p = cb.selectbox("Metodo", METODOS_PAGO)
             bco_p = cb.selectbox("Banco Origen", BANCOS_VENEZUELA)
             ref_p = cb.text_input("Numero de Referencia").strip()
             cc, cd = st.columns(2)
-            fch_p = cc.date_input("Fecha Operacion", value=datetime.now())
-            url_p = cd.text_input("Enlace Comprobante (Opcional - Drive/Cloud)", placeholder="https://...").strip()
-
-            if st.form_submit_button("Enviar Reporte"):
+            fch_p = cc.date_input("Fecha Operacion", value=datetime.now(), format="DD/MM/YYYY")
+            foto_p = cd.file_uploader("Foto del Comprobante (Opcional - JPG/PNG)", type=["jpg", "jpeg", "png"])
+            if st.form_submit_button("Enviar Reporte", type="primary"):
                 if not ref_p or not per_p:
                     st.error("Indique periodo y referencia.")
                 else:
@@ -906,16 +921,15 @@ elif st.session_state.rol == "usuario":
                     else:
                         m_usd = round(mto_p, 2)
                         m_bs = round(mto_p * tasa, 2)
-
+                    img_comp = comprimir_comprobante(foto_p)
                     conn = get_conn()
                     conn.execute(
-                        "INSERT INTO pagos (usuario_id, puesto, fecha_pago, periodo, monto, monto_usd, tasa_aplicada, "
-                        "moneda, metodo, banco_origen, referencia, comprobante_url, estado) "
-                        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,'Pendiente')",
-                        (usr["id"], usr["puesto"], str(fch_p), per_p.strip(), m_bs, m_usd, tasa, mon_p, met_p, bco_p, ref_p, url_p)
+                        "INSERT INTO pagos (usuario_id, puesto, fecha_pago, periodo, monto, monto_usd, tasa_aplicada, moneda, metodo, banco_origen, referencia, comprobante_url, estado) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,'Pendiente')",
+                        (usr["id"], usr["puesto"], fch_p.strftime("%d/%m/%Y"), fmt_periodo(per_p), m_bs, m_usd, tasa, mon_p, met_p, bco_p, ref_p, img_comp)
                     )
                     conn.commit()
                     conn.close()
+                    limpiar_caches()
                     st.success("Reporte enviado correctamente.")
 
     elif sec_u == "Pagos y Recibos":
@@ -930,7 +944,11 @@ elif st.session_state.rol == "usuario":
                 ci, ca = st.columns([4, 1])
                 ci.write(f"**Periodo:** {pd_r['periodo']} | **Fecha:** {pd_r['fecha_pago']} | **Ref:** {pd_r['referencia']} | **Monto:** Bs. {float(pd_r['monto']):,.2f} ($ {float(pd_r['monto_usd']):,.2f})")
                 if pd_r.get("comprobante_url"):
-                    ci.markdown(f"[Ver Comprobante]({pd_r['comprobante_url']})")
+                    if str(pd_r["comprobante_url"]).startswith("IMG_B64:"):
+                        with ci.expander("Ver Comprobante Enviado"):
+                            st.image(base64.b64decode(pd_r["comprobante_url"][8:]), width=300)
+                    else:
+                        ci.markdown(f"[Ver Comprobante]({pd_r['comprobante_url']})")
                 if pd_r["estado"] == "Aprobado":
                     ci.success(f"APROBADO — {pd_r.get('numero_recibo', '')}")
                     ca.download_button(
@@ -1351,7 +1369,11 @@ elif st.session_state.rol == "admin":
                 st.write(f"**Puesto:** {pr['puesto']} ({pr['tv']}) — {pr.get('nu', '')} ({pr.get('eu', '')}) | **Estado:** `{pr['estado']}`")
                 st.write(f"**Periodo:** {pr['periodo']} | **Fecha:** {pr['fecha_pago']} | **Ref:** `{pr['referencia']}` | **Monto:** Bs. {float(pr['monto']):,.2f} ($ {float(pr['monto_usd']):,.2f}) | **Banco:** {pr['banco_origen']}")
                 if pr.get("comprobante_url"):
-                    st.markdown(f"[Ver Comprobante]({pr['comprobante_url']})")
+                    if str(pr["comprobante_url"]).startswith("IMG_B64:"):
+                        with st.expander("Ver Foto del Comprobante Adjunto"):
+                            st.image(base64.b64decode(pr["comprobante_url"][8:]), width=360)
+                    else:
+                        st.markdown(f"[Ver Comprobante]({pr['comprobante_url']})")
                 if pr["estado"] == "Pendiente":
                     c1, c2 = st.columns([1, 2])
                     if c1.button("Aprobar y Enviar Recibo", key=f"a_{pr['id']}", type="primary"):
