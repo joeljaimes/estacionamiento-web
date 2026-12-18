@@ -415,6 +415,71 @@ def recalcular_saldo_usuario(uid):
     conn.close()
 
 
+def render_estado_resultado_ui(cfg, key_pref="usr"):
+    st.markdown("#### Relacion Contable de Ingresos y Egresos")
+    df_ing = pd.DataFrame(cached_query("SELECT p.fecha_pago, p.periodo, p.puesto, COALESCE(u.nombre,'') AS propietario, p.metodo, p.referencia, p.numero_recibo, p.monto, p.monto_usd FROM pagos p LEFT JOIN usuarios u ON p.usuario_id=u.id WHERE p.estado='Aprobado' ORDER BY p.id DESC"))
+    df_egr = pd.DataFrame(cached_query("SELECT fecha, periodo, categoria, descripcion, proveedor, metodo_pago, referencia, monto, monto_usd FROM gastos ORDER BY id DESC"))
+    for df_tmp in (df_ing, df_egr):
+        if not df_tmp.empty:
+            df_tmp["periodo_norm"] = df_tmp["periodo"].apply(fmt_periodo)
+            parsed = df_tmp["periodo_norm"].apply(parse_periodo_mm_aaaa)
+            df_tmp["mes"] = [x[0] for x in parsed]
+            df_tmp["anio"] = [x[1] for x in parsed]
+    anios = sorted(list({datetime.now().year} | {int(a) for a in (df_ing["anio"].dropna().tolist() if not df_ing.empty else []) + (df_egr["anio"].dropna().tolist() if not df_egr.empty else [])}), reverse=True)
+    fc1, fc2, fc3 = st.columns(3)
+    vista = fc1.selectbox("Periodo Contable", ["Mensual", "Trimestral", "Anual"], key=f"er_v_{key_pref}")
+    anio_s = fc2.selectbox("Año", anios, key=f"er_a_{key_pref}")
+    if vista == "Mensual":
+        mes_s = fc3.selectbox("Mes", list(range(1, 13)), index=datetime.now().month - 1, format_func=lambda m: f"{m:02d}/{anio_s}", key=f"er_m_{key_pref}")
+        meses_f, etiqueta_per = [mes_s], f"Mensual - {mes_s:02d}/{anio_s}"
+    elif vista == "Trimestral":
+        trims = {"T1 (Ene-Mar)": list(range(1, 4)), "T2 (Abr-Jun)": list(range(4, 7)), "T3 (Jul-Sep)": list(range(7, 10)), "T4 (Oct-Dic)": list(range(10, 13))}
+        t_sel = fc3.selectbox("Trimestre", list(trims.keys()), key=f"er_t_{key_pref}")
+        meses_f, etiqueta_per = trims[t_sel], f"Trimestral - {t_sel} {anio_s}"
+    else:
+        meses_f, etiqueta_per = list(range(1, 13)), f"Anual - {anio_s}"
+    ing_f = df_ing[(df_ing["anio"] == anio_s) & (df_ing["mes"].isin(meses_f))].copy() if not df_ing.empty else pd.DataFrame()
+    egr_f = df_egr[(df_egr["anio"] == anio_s) & (df_egr["mes"].isin(meses_f))].copy() if not df_egr.empty else pd.DataFrame()
+    t_ing_bs = round(float(ing_f["monto"].sum()), 2) if not ing_f.empty else 0.0
+    t_ing_usd = round(float(ing_f["monto_usd"].sum()), 2) if not ing_f.empty else 0.0
+    t_egr_bs = round(float(egr_f["monto"].sum()), 2) if not egr_f.empty else 0.0
+    t_egr_usd = round(float(egr_f["monto_usd"].sum()), 2) if not egr_f.empty else 0.0
+    res_bs, res_usd = round(t_ing_bs - t_egr_bs, 2), round(t_ing_usd - t_egr_usd, 2)
+    r1, r2, r3 = st.columns(3)
+    r1.metric("Total Ingresos", f"$ {t_ing_usd:,.2f}", f"Bs. {t_ing_bs:,.2f}")
+    r2.metric("Total Egresos", f"$ {t_egr_usd:,.2f}", f"Bs. {t_egr_bs:,.2f}")
+    r3.metric("Resultado Neto", f"$ {res_usd:,.2f}", f"Bs. {res_bs:,.2f}")
+    df_er = pd.DataFrame([{"Partida": "(+) INGRESOS DEL PERIODO", "Movs": len(ing_f), "Total Bs.": t_ing_bs, "Total USD": t_ing_usd}, {"Partida": "(-) EGRESOS DEL PERIODO", "Movs": len(egr_f), "Total Bs.": -t_egr_bs, "Total USD": -t_egr_usd}, {"Partida": "(=) RESULTADO NETO", "Movs": len(ing_f)+len(egr_f), "Total Bs.": res_bs, "Total USD": res_usd}])
+    st.dataframe(df_er, use_container_width=True, hide_index=True)
+    st.subheader(f"Detalle de Ingresos — Total: Bs. {t_ing_bs:,.2f} ($ {t_ing_usd:,.2f})")
+    if not ing_f.empty:
+        ing_f["fecha_fmt"] = ing_f["fecha_pago"].apply(fmt_fecha)
+        df_ing_show = ing_f[["fecha_fmt", "periodo_norm", "puesto", "propietario", "metodo", "referencia", "numero_recibo", "monto", "monto_usd"]].copy()
+        df_ing_show.columns = ["Fecha", "Periodo", "Puesto", "Propietario", "Metodo", "Referencia", "Recibo", "Monto Bs.", "Monto USD"]
+        tot_i = pd.DataFrame([{"Fecha": "", "Periodo": "", "Puesto": "", "Propietario": "TOTAL INGRESOS", "Metodo": "", "Referencia": "", "Recibo": f"{len(ing_f)} movs", "Monto Bs.": t_ing_bs, "Monto USD": t_ing_usd}])
+        st.dataframe(pd.concat([df_ing_show, tot_i], ignore_index=True), use_container_width=True, hide_index=True)
+    else:
+        df_ing_show = pd.DataFrame()
+        st.info("Sin ingresos en este periodo.")
+    st.subheader(f"Detalle de Egresos — Total: Bs. {t_egr_bs:,.2f} ($ {t_egr_usd:,.2f})")
+    if not egr_f.empty:
+        egr_f["fecha_fmt"] = egr_f["fecha"].apply(fmt_fecha)
+        df_egr_show = egr_f[["fecha_fmt", "periodo_norm", "categoria", "descripcion", "proveedor", "metodo_pago", "referencia", "monto", "monto_usd"]].copy()
+        df_egr_show.columns = ["Fecha", "Periodo", "Categoria", "Concepto", "Proveedor", "Forma Pago", "Referencia", "Monto Bs.", "Monto USD"]
+        tot_e = pd.DataFrame([{"Fecha": "", "Periodo": "", "Categoria": "", "Concepto": "TOTAL EGRESOS", "Proveedor": "", "Forma Pago": "", "Referencia": f"{len(egr_f)} movs", "Monto Bs.": t_egr_bs, "Monto USD": t_egr_usd}])
+        st.dataframe(pd.concat([df_egr_show, tot_e], ignore_index=True), use_container_width=True, hide_index=True)
+    else:
+        df_egr_show = pd.DataFrame()
+        st.info("Sin egresos en este periodo.")
+    dl1, dl2 = st.columns(2)
+    dl1.download_button("Descargar Relacion Contable (PDF)", generar_estado_resultado_pdf(etiqueta_per, t_ing_bs, t_ing_usd, t_egr_bs, t_egr_usd, ing_f, egr_f, cfg), f"Relacion_Contable_{anio_s}_{key_pref}.pdf", "application/pdf", key=f"dl_pdf_er_{key_pref}")
+    buf_xl = io.BytesIO()
+    with pd.ExcelWriter(buf_xl, engine="openpyxl") as w:
+        df_er.to_excel(w, index=False, sheet_name="Resumen")
+        if not df_ing_show.empty: df_ing_show.to_excel(w, index=False, sheet_name="Ingresos")
+        if not df_egr_show.empty: df_egr_show.to_excel(w, index=False, sheet_name="Egresos")
+    dl2.download_button("Descargar Relacion Contable (Excel)", buf_xl.getvalue(), f"Relacion_Contable_{anio_s}_{key_pref}.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", key=f"dl_xl_er_{key_pref}")
+
 def generar_recibo_pdf(p, u, cfg):
     buf = io.BytesIO()
     c = canvas.Canvas(buf, pagesize=letter)
@@ -779,40 +844,8 @@ elif st.session_state.rol == "usuario":
                     ci.warning("PENDIENTE DE REVISION")
 
     elif sec_u == "Estado de Resultado":
-        st.markdown("#### Estado de Resultado (Ingresos vs. Egresos)")
-        df_ing = pd.DataFrame(cached_query("SELECT periodo, monto, monto_usd FROM pagos WHERE estado='Aprobado'"))
-        df_egr = pd.DataFrame(cached_query("SELECT fecha, periodo, categoria, descripcion, proveedor, metodo_pago, referencia, monto, monto_usd FROM gastos"))
-        for df_tmp in (df_ing, df_egr):
-            if not df_tmp.empty:
-                df_tmp["periodo_norm"] = df_tmp["periodo"].apply(fmt_periodo)
-                parsed = df_tmp["periodo_norm"].apply(parse_periodo_mm_aaaa)
-                df_tmp["mes"] = [x[0] for x in parsed]
-                df_tmp["anio"] = [x[1] for x in parsed]
-        anios = sorted(list({datetime.now().year} | {int(a) for a in (df_ing["anio"].dropna().tolist() if not df_ing.empty else []) + (df_egr["anio"].dropna().tolist() if not df_egr.empty else [])}), reverse=True)
-        fc1, fc2, fc3 = st.columns(3)
-        vista = fc1.selectbox("Periodo de Analisis", ["Mensual", "Trimestral", "Anual"])
-        anio_s = fc2.selectbox("Año", anios)
-        if vista == "Mensual":
-            mes_s = fc3.selectbox("Mes", list(range(1, 13)), index=datetime.now().month - 1, format_func=lambda m: f"{m:02d}/{anio_s}")
-            meses_f = [mes_s]
-        elif vista == "Trimestral":
-            trims = {"T1 (Ene-Mar)": list(range(1,4)), "T2 (Abr-Jun)": list(range(4,7)), "T3 (Jul-Sep)": list(range(7,10)), "T4 (Oct-Dic)": list(range(10,13))}
-            meses_f = trims[fc3.selectbox("Trimestre", list(trims.keys()))]
-        else:
-            meses_f = list(range(1, 13))
-        ing_f = df_ing[(df_ing["anio"] == anio_s) & (df_ing["mes"].isin(meses_f))] if not df_ing.empty else pd.DataFrame()
-        egr_f = df_egr[(df_egr["anio"] == anio_s) & (df_egr["mes"].isin(meses_f))] if not df_egr.empty else pd.DataFrame()
-        t_ing_bs = round(float(ing_f["monto"].sum()), 2) if not ing_f.empty else 0.0
-        t_ing_usd = round(float(ing_f["monto_usd"].sum()), 2) if not ing_f.empty else 0.0
-        t_egr_bs = round(float(egr_f["monto"].sum()), 2) if not egr_f.empty else 0.0
-        t_egr_usd = round(float(egr_f["monto_usd"].sum()), 2) if not egr_f.empty else 0.0
-        r1, r2, r3 = st.columns(3)
-        r1.metric("Ingresos Cobrados", f"$ {t_ing_usd:,.2f}", f"Bs. {t_ing_bs:,.2f}")
-        r2.metric("Gastos Operativos", f"$ {t_egr_usd:,.2f}", f"Bs. {t_egr_bs:,.2f}")
-        r3.metric("Resultado Neto", f"$ {t_ing_usd - t_egr_usd:,.2f}", f"Bs. {t_ing_bs - t_egr_bs:,.2f}")
-        st.dataframe(pd.DataFrame([{"Partida": "(+) INGRESOS", "Monto Bs.": t_ing_bs, "Monto USD": t_ing_usd}, {"Partida": "(-) GASTOS", "Monto Bs.": -t_egr_bs, "Monto USD": -t_egr_usd}, {"Partida": "(=) RESULTADO NETO", "Monto Bs.": round(t_ing_bs - t_egr_bs, 2), "Monto USD": round(t_ing_usd - t_egr_usd, 2)}]), use_container_width=True, hide_index=True)
-        if not egr_f.empty:
-            st.dataframe(egr_f[["fecha", "periodo_norm", "categoria", "descripcion", "metodo_pago", "monto", "monto_usd"]], use_container_width=True, hide_index=True)
+        render_estado_resultado_ui(cfg, key_pref="usr")
+
     elif sec_u == "Mis Datos":
         with st.form("f_perf"):
             em_u = st.text_input("Correo", value=usr.get("email", ""))
@@ -826,7 +859,7 @@ elif st.session_state.rol == "usuario":
                 st.success("Datos actualizados.")
 
 elif st.session_state.rol == "admin":
-    sec_a = st.sidebar.radio("Modulos Administracion", ["Resumen y Reportes","Tasa BCV","Tarifas Carros y Motos","Puestos y Usuarios","Facturacion y Deudas","Validacion de Pagos","Gastos y Egresos","Conciliacion Bancaria","Configuracion"])
+    sec_a = st.sidebar.radio("Modulos Administracion", ["Resumen y Reportes","Tasa BCV","Tarifas Carros y Motos","Puestos y Usuarios","Facturacion y Deudas","Validacion de Pagos","Gastos y Egresos","Estado de Resultado","Conciliacion Bancaria","Configuracion"])
 
     if sec_a == "Resumen y Reportes":
         res_u_list = cached_query("SELECT puesto, COALESCE(tipo_vehiculo,'Carro') AS tv, nombre, cedula, telefono, email, deuda_inicial_usd, saldo, saldo_usd FROM usuarios WHERE activo=1 ORDER BY saldo_usd DESC, puesto ASC")
@@ -1320,6 +1353,9 @@ elif st.session_state.rol == "admin":
                     st.rerun()
                 if b2.form_submit_button("Eliminar Gasto"):
                     conn = get_conn(); conn.execute("DELETE FROM gastos WHERE id=?", (gsel["id"],)); conn.commit(); conn.close(); st.warning("Gasto eliminado."); limpiar_caches(); st.rerun()
+    elif sec_a == "Estado de Resultado":
+        render_estado_resultado_ui(cfg, key_pref="adm")
+
     elif sec_a == "Conciliacion Bancaria":
         fb = st.file_uploader("Estado de Cuenta Bancario (.xlsx / .csv)", type=["xlsx", "csv"])
         if fb:
