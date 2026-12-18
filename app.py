@@ -161,6 +161,28 @@ def leer_df(sql, conn, params=()):
     return pd.DataFrame([dict(r) for r in rows], columns=cols)
 
 
+def hash_clave(clave_plana):
+    s = str(clave_plana or "").strip()
+    if s.startswith("pbkdf2$"):
+        return s
+    salt = os.urandom(16).hex()
+    dk = hashlib.pbkdf2_hmac("sha256", s.encode("utf-8"), salt.encode("utf-8"), 100000).hex()
+    return f"pbkdf2${salt}${dk}"
+
+def verificar_clave(clave_ingresada, clave_guardada):
+    ing = str(clave_ingresada or "").strip()
+    grd = str(clave_guardada or "").strip()
+    if not grd:
+        return False
+    if grd.startswith("pbkdf2$"):
+        try:
+            _, salt, dk_orig = grd.split("$", 2)
+            dk_test = hashlib.pbkdf2_hmac("sha256", ing.encode("utf-8"), salt.encode("utf-8"), 100000).hex()
+            return hmac.compare_digest(dk_orig, dk_test)
+        except Exception:
+            return False
+    return hmac.compare_digest(ing, grd)
+
 @st.cache_resource
 def init_db():
     conn = get_conn()
