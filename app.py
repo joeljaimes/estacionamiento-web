@@ -930,7 +930,7 @@ elif st.session_state.rol == "usuario":
                     conn.commit()
                     conn.close()
                     limpiar_caches()
-                    st.success("Reporte enviado correctamente.")
+                    st.success("Reporte enviado para su correspondiente aprobacion administrativa.")
 
     elif sec_u == "Pagos y Recibos":
         conn = get_conn()
