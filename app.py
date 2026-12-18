@@ -858,6 +858,14 @@ div[data-testid="stForm"], div[data-testid="stExpander"] {{
     border: 1px solid #D9D9D9;
     border-radius: 4px;
 }}
+/* Ocultar acciones internas de Streamlit conservando boton lateral en movil */
+[data-testid="stToolbarActions"], [data-testid="stMainMenu"], [data-testid="stDecoration"], [data-testid="stStatusWidget"], #MainMenu, footer {{
+    display: none !important;
+    visibility: hidden !important;
+}}
+header[data-testid="stHeader"] {{
+    background: transparent !important;
+}}
 </style>
 """, unsafe_allow_html=True)
 
