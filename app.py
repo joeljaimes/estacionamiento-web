@@ -254,7 +254,9 @@ def init_db():
             "resend_reply_to": "TEXT DEFAULT ''",
             "dominio_verificado": "INTEGER DEFAULT 0",
             "tasa_bcv": "REAL DEFAULT 1.0",
-            "fecha_tasa_bcv": "TEXT DEFAULT ''"
+            "fecha_tasa_bcv": "TEXT DEFAULT ''",
+            "tarifa_carro_usd": "REAL DEFAULT 10.0",
+            "tarifa_moto_usd": "REAL DEFAULT 5.0"
         },
         "usuarios": {
             "tipo_vehiculo": "TEXT DEFAULT 'Carro'",
@@ -772,7 +774,7 @@ elif st.session_state.rol == "usuario":
                 st.success("Datos actualizados.")
 
 elif st.session_state.rol == "admin":
-    sec_a = st.sidebar.radio("Modulos Administracion", ["Resumen y Reportes","Tasa BCV","Puestos y Usuarios","Facturacion y Deudas","Validacion de Pagos","Gastos y Egresos","Conciliacion Bancaria","Configuracion"])
+    sec_a = st.sidebar.radio("Modulos Administracion", ["Resumen y Reportes","Tasa BCV","Tarifas Carros y Motos","Puestos y Usuarios","Facturacion y Deudas","Validacion de Pagos","Gastos y Egresos","Conciliacion Bancaria","Configuracion"])
 
     if sec_a == "Resumen y Reportes":
         res_u_list = cached_query("SELECT puesto, COALESCE(tipo_vehiculo,'Carro') AS tv, nombre, cedula, telefono, email, deuda_inicial_usd, saldo, saldo_usd FROM usuarios WHERE activo=1 ORDER BY saldo_usd DESC, puesto ASC")
@@ -832,6 +834,31 @@ elif st.session_state.rol == "admin":
         conn.close()
         if not dft.empty:
             st.dataframe(dft, use_container_width=True, hide_index=True)
+
+    elif sec_a == "Tarifas Carros y Motos":
+        st.subheader("Configuracion de Tarifas Vigentes (Carros y Motos)")
+        tbcv = float(cfg.get("tasa_bcv") or 1.0)
+        t_carro_act = float(cfg.get("tarifa_carro_usd") or 10.0)
+        t_moto_act = float(cfg.get("tarifa_moto_usd") or 5.0)
+
+        m1, m2 = st.columns(2)
+        m1.metric("Tarifa Vigente CARRO (USD)", f"$ {t_carro_act:,.2f}", f"Bs. {t_carro_act * tbcv:,.2f} (Tasa BCV)")
+        m2.metric("Tarifa Vigente MOTO (USD)", f"$ {t_moto_act:,.2f}", f"Bs. {t_moto_act * tbcv:,.2f} (Tasa BCV)")
+
+        with st.form("f_tarifas_vigentes"):
+            st.markdown("#### Actualizar Tarifas Mensuales Base (USD)")
+            tc1, tc2 = st.columns(2)
+            n_t_carro = tc1.number_input("Nueva Tarifa Mensual CARRO (USD)", min_value=0.01, value=t_carro_act, step=0.5, format="%.2f")
+            n_t_moto = tc2.number_input("Nueva Tarifa Mensual MOTO (USD)", min_value=0.01, value=t_moto_act, step=0.5, format="%.2f")
+            st.caption(f"Equivalente estimado a tasa BCV actual (Bs. {tbcv:,.2f}): Carro = Bs. {n_t_carro * tbcv:,.2f} | Moto = Bs. {n_t_moto * tbcv:,.2f}")
+            if st.form_submit_button("Guardar Tarifas Vigentes", type="primary"):
+                conn = get_conn()
+                conn.execute("UPDATE configuracion SET tarifa_carro_usd = ?, tarifa_moto_usd = ?", (round(n_t_carro, 2), round(n_t_moto, 2)))
+                conn.commit()
+                conn.close()
+                limpiar_caches()
+                st.success("Tarifas actualizadas. Se usaran automaticamente en la facturacion masiva y manual.")
+                st.rerun()
 
     elif sec_a == "Puestos y Usuarios":
         with st.expander("1. Registrar Nuevo Puesto Individual"):
@@ -966,8 +993,12 @@ elif st.session_state.rol == "admin":
             per_f = c1.text_input("Periodo (YYYY-MM)", value=datetime.now().strftime("%Y-%m")).strip()
             mon_f = c2.selectbox("Moneda Base", ["USD", "BS"])
             c3, c4 = st.columns(2)
-            mc_f = c3.number_input("Tarifa Mensual CARRO", min_value=0.01, value=10.0, format="%.2f")
-            mm_f = c4.number_input("Tarifa Mensual MOTO", min_value=0.01, value=5.0, format="%.2f")
+            t_c_def = float(cfg.get("tarifa_carro_usd") or 10.0)
+            val_c = t_c_def if mon_f == "USD" else round(t_c_def * tbcv, 2)
+            mc_f = c3.number_input("Tarifa Mensual CARRO", min_value=0.01, value=val_c, format="%.2f")
+            t_m_def = float(cfg.get("tarifa_moto_usd") or 5.0)
+            val_m = t_m_def if mon_f == "USD" else round(t_m_def * tbcv, 2)
+            mm_f = c4.number_input("Tarifa Mensual MOTO", min_value=0.01, value=val_m, format="%.2f")
             dsc_f = st.text_input("Concepto", value="Cuota Mensual de Estacionamiento")
 
             if st.form_submit_button("Generar Facturacion Masiva"):
@@ -1016,17 +1047,19 @@ elif st.session_state.rol == "admin":
                     st.success(f"Facturado {per_f}: {cc} Carros, {cm} Motos ({om} omitidos por duplicado).")
         st.divider()
         st.subheader("Gestion Manual de Deudas (Crear / Editar / Eliminar)")
-        u_act = cached_query("SELECT id, puesto, nombre FROM usuarios WHERE activo=1 ORDER BY puesto")
+        u_act = cached_query("SELECT id, puesto, nombre, COALESCE(tipo_vehiculo,'Carro') AS tv FROM usuarios WHERE activo=1 ORDER BY puesto")
         deudas_list = cached_query("SELECT * FROM mensualidades ORDER BY id DESC LIMIT 250")
         with st.expander("1. Crear Deuda Manual Individual"):
             if u_act:
-                ops_u = {f"{u['puesto']} - {u['nombre']}": u for u in u_act}
+                ops_u = {f"{u['puesto']} ({u.get('tv','Carro')}) - {u['nombre']}": u for u in u_act}
+                usel = ops_u[st.selectbox("Puesto", list(ops_u.keys()), key="sel_puesto_dm")]
+                tarifa_auto_usd = float(cfg.get("tarifa_moto_usd") or 5.0) if usel.get("tv") == "Moto" else float(cfg.get("tarifa_carro_usd") or 10.0)
+                st.caption(f"Tarifa configurada para {usel.get('tv','Carro')}: $ {tarifa_auto_usd:,.2f} USD (Bs. {tarifa_auto_usd * tbcv:,.2f})")
                 with st.form("f_deuda_man"):
-                    usel = ops_u[st.selectbox("Puesto", list(ops_u.keys()))]
                     c1, c2, c3 = st.columns(3)
                     per_m = c1.text_input("Periodo (MM/AAAA)", value=datetime.now().strftime("%m/%Y"))
                     mon_m = c2.selectbox("Moneda", ["USD", "BS"])
-                    mto_m = c3.number_input("Monto", min_value=0.01, value=10.0, format="%.2f")
+                    mto_m = c3.number_input("Monto", min_value=0.01, value=tarifa_auto_usd, format="%.2f")
                     desc_m = st.text_input("Concepto", value="Cargo Manual de Cobranza")
                     if st.form_submit_button("Guardar Deuda Manual"):
                         v_usd = round(mto_m, 2) if mon_m == "USD" else round(mto_m / tbcv, 2)
