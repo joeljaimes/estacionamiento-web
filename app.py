@@ -45,6 +45,27 @@ BANCOS_VENEZUELA = [
 ]
 
 TIPOS_VEHICULO = ["Carro", "Moto"]
+CATEGORIAS_GASTO = ["Vigilancia y Seguridad","Limpieza y Mantenimiento","Servicios Publicos (Luz/Agua/Internet)","Reparaciones e Infraestructura","Administracion y Papeleria","Impuestos y Comisiones Bancarias","Otros Egresos"]
+METODOS_PAGO = ["Transferencia", "Pago Movil", "Efectivo USD", "Efectivo Bs.", "Zelle"]
+def fmt_fecha(val):
+    if not val: return ""
+    s = str(val).strip()
+    for fmt in ("%d/%m/%Y", "%Y-%m-%d", "%Y-%m-%d %H:%M", "%d/%m/%Y %H:%M"):
+        try:
+            dt = datetime.strptime(s[:16] if ":" in s else s[:10], fmt)
+            return dt.strftime("%d/%m/%Y %H:%M") if ":" in fmt else dt.strftime("%d/%m/%Y")
+        except Exception: continue
+    return s
+def fmt_periodo(val):
+    if not val: return ""
+    s = str(val).strip()
+    return f"{s[5:7]}/{s[0:4]}" if len(s) == 7 and s[4] == "-" else s
+def parse_periodo_mm_aaaa(per):
+    try:
+        m, y = map(int, fmt_periodo(per).split("/"))
+        if 1 <= m <= 12 and 2000 <= y <= 2100: return m, y
+    except Exception: pass
+    return None, None
 
 
 class TursoRow(dict):
@@ -213,6 +234,7 @@ def init_db():
         )
     """)
 
+    cur.execute("""CREATE TABLE IF NOT EXISTS gastos (id INTEGER PRIMARY KEY AUTOINCREMENT, fecha TEXT NOT NULL, periodo TEXT NOT NULL, categoria TEXT DEFAULT 'Otros Egresos', descripcion TEXT NOT NULL, proveedor TEXT DEFAULT '', metodo_pago TEXT DEFAULT 'Transferencia', banco_origen TEXT DEFAULT '', referencia TEXT DEFAULT '', moneda TEXT DEFAULT 'BS', monto REAL NOT NULL, monto_usd REAL DEFAULT 0.0, tasa_aplicada REAL DEFAULT 1.0)""")
     migraciones = {
         "configuracion": {
             "resend_reply_to": "TEXT DEFAULT ''",
@@ -593,7 +615,7 @@ elif st.session_state.rol == "usuario":
     c3.metric("Saldo Pendiente (Bs.)", f"Bs. {float(usr.get('saldo', 0)):,.2f}")
     c4.metric("Saldo Pendiente (USD)", f"$ {float(usr.get('saldo_usd', 0)):,.2f}")
 
-    t1, t2, t3, t4 = st.tabs(["Estado de Cuenta", "Reportar Pago", "Pagos y Recibos", "Mis Datos"])
+    t1, t2, t3, t4, t5 = st.tabs(["Estado de Cuenta", "Reportar Pago", "Pagos y Recibos", "Estado de Resultado", "Mis Datos"])
 
     with t1:
         conn = get_conn()
@@ -676,6 +698,43 @@ elif st.session_state.rol == "usuario":
                     ci.warning("PENDIENTE DE REVISION")
 
     with t4:
+        st.markdown("#### Estado de Resultado (Ingresos vs. Egresos)")
+        conn = get_conn()
+        df_ing = leer_df("SELECT periodo, monto, monto_usd FROM pagos WHERE estado='Aprobado'", conn)
+        df_egr = leer_df("SELECT fecha, periodo, categoria, descripcion, proveedor, metodo_pago, referencia, monto, monto_usd FROM gastos", conn)
+        conn.close()
+        for df_tmp in (df_ing, df_egr):
+            if not df_tmp.empty:
+                df_tmp["periodo_norm"] = df_tmp["periodo"].apply(fmt_periodo)
+                parsed = df_tmp["periodo_norm"].apply(parse_periodo_mm_aaaa)
+                df_tmp["mes"] = [x[0] for x in parsed]
+                df_tmp["anio"] = [x[1] for x in parsed]
+        anios = sorted(list({datetime.now().year} | {int(a) for a in (df_ing["anio"].dropna().tolist() if not df_ing.empty else []) + (df_egr["anio"].dropna().tolist() if not df_egr.empty else [])}), reverse=True)
+        fc1, fc2, fc3 = st.columns(3)
+        vista = fc1.selectbox("Periodo de Analisis", ["Mensual", "Trimestral", "Anual"])
+        anio_s = fc2.selectbox("Año", anios)
+        if vista == "Mensual":
+            mes_s = fc3.selectbox("Mes", list(range(1, 13)), index=datetime.now().month - 1, format_func=lambda m: f"{m:02d}/{anio_s}")
+            meses_f = [mes_s]
+        elif vista == "Trimestral":
+            trims = {"T1 (Ene-Mar)": list(range(1,4)), "T2 (Abr-Jun)": list(range(4,7)), "T3 (Jul-Sep)": list(range(7,10)), "T4 (Oct-Dic)": list(range(10,13))}
+            meses_f = trims[fc3.selectbox("Trimestre", list(trims.keys()))]
+        else:
+            meses_f = list(range(1, 13))
+        ing_f = df_ing[(df_ing["anio"] == anio_s) & (df_ing["mes"].isin(meses_f))] if not df_ing.empty else pd.DataFrame()
+        egr_f = df_egr[(df_egr["anio"] == anio_s) & (df_egr["mes"].isin(meses_f))] if not df_egr.empty else pd.DataFrame()
+        t_ing_bs = round(float(ing_f["monto"].sum()), 2) if not ing_f.empty else 0.0
+        t_ing_usd = round(float(ing_f["monto_usd"].sum()), 2) if not ing_f.empty else 0.0
+        t_egr_bs = round(float(egr_f["monto"].sum()), 2) if not egr_f.empty else 0.0
+        t_egr_usd = round(float(egr_f["monto_usd"].sum()), 2) if not egr_f.empty else 0.0
+        r1, r2, r3 = st.columns(3)
+        r1.metric("Ingresos Cobrados", f"$ {t_ing_usd:,.2f}", f"Bs. {t_ing_bs:,.2f}")
+        r2.metric("Gastos Operativos", f"$ {t_egr_usd:,.2f}", f"Bs. {t_egr_bs:,.2f}")
+        r3.metric("Resultado Neto", f"$ {t_ing_usd - t_egr_usd:,.2f}", f"Bs. {t_ing_bs - t_egr_bs:,.2f}")
+        st.dataframe(pd.DataFrame([{"Partida": "(+) INGRESOS", "Monto Bs.": t_ing_bs, "Monto USD": t_ing_usd}, {"Partida": "(-) GASTOS", "Monto Bs.": -t_egr_bs, "Monto USD": -t_egr_usd}, {"Partida": "(=) RESULTADO NETO", "Monto Bs.": round(t_ing_bs - t_egr_bs, 2), "Monto USD": round(t_ing_usd - t_egr_usd, 2)}]), use_container_width=True, hide_index=True)
+        if not egr_f.empty:
+            st.dataframe(egr_f[["fecha", "periodo_norm", "categoria", "descripcion", "metodo_pago", "monto", "monto_usd"]], use_container_width=True, hide_index=True)
+    with t5:
         with st.form("f_perf"):
             em_u = st.text_input("Correo", value=usr.get("email", ""))
             tl_u = st.text_input("Telefono", value=usr.get("telefono", ""))
@@ -688,15 +747,7 @@ elif st.session_state.rol == "usuario":
                 st.success("Datos actualizados.")
 
 elif st.session_state.rol == "admin":
-    t_res, t_tasa, t_usr, t_fac, t_pag, t_bco, t_cfg = st.tabs([
-        "Resumen y Reportes",
-        "Tasa BCV",
-        "Puestos y Usuarios",
-        "Facturacion Mensual",
-        "Validacion de Pagos",
-        "Conciliacion Bancaria",
-        "Configuracion"
-    ])
+    t_res, t_tasa, t_usr, t_fac, t_pag, t_gas, t_bco, t_cfg = st.tabs(["Resumen y Reportes","Tasa BCV","Puestos y Usuarios","Facturacion y Deudas","Validacion de Pagos","Gastos y Egresos","Conciliacion Bancaria","Configuracion"])
 
     with t_res:
         conn = get_conn()
@@ -944,6 +995,48 @@ elif st.session_state.rol == "admin":
                     conn.commit()
                     conn.close()
                     st.success(f"Facturado {per_f}: {cc} Carros, {cm} Motos ({om} omitidos por duplicado).")
+        st.divider()
+        st.subheader("Gestion Manual de Deudas (Crear / Editar / Eliminar)")
+        conn = get_conn()
+        u_act = [dict(u) for u in conn.execute("SELECT id, puesto, nombre FROM usuarios WHERE activo=1 ORDER BY puesto").fetchall()]
+        deudas_list = [dict(m) for m in conn.execute("SELECT * FROM mensualidades ORDER BY id DESC LIMIT 250").fetchall()]
+        conn.close()
+        with st.expander("1. Crear Deuda Manual Individual"):
+            if u_act:
+                ops_u = {f"{u['puesto']} - {u['nombre']}": u for u in u_act}
+                with st.form("f_deuda_man"):
+                    usel = ops_u[st.selectbox("Puesto", list(ops_u.keys()))]
+                    c1, c2, c3 = st.columns(3)
+                    per_m = c1.text_input("Periodo (MM/AAAA)", value=datetime.now().strftime("%m/%Y"))
+                    mon_m = c2.selectbox("Moneda", ["USD", "BS"])
+                    mto_m = c3.number_input("Monto", min_value=0.01, value=10.0, format="%.2f")
+                    desc_m = st.text_input("Concepto", value="Cargo Manual de Cobranza")
+                    if st.form_submit_button("Guardar Deuda Manual"):
+                        v_usd = round(mto_m, 2) if mon_m == "USD" else round(mto_m / tbcv, 2)
+                        v_bs = round(mto_m * tbcv, 2) if mon_m == "USD" else round(mto_m, 2)
+                        conn = get_conn()
+                        conn.execute("INSERT INTO mensualidades (usuario_id,puesto,periodo,monto,monto_usd,tasa_aplicada,descripcion,fecha_emision,pagado) VALUES (?,?,?,?,?,?,?,?,0)", (usel["id"], usel["puesto"], fmt_periodo(per_m), v_bs, v_usd, tbcv, desc_m, datetime.now().strftime("%d/%m/%Y")))
+                        conn.commit(); conn.close(); recalcular_saldo_usuario(usel["id"])
+                        st.success("Deuda manual registrada."); st.rerun()
+        if deudas_list:
+            ops_d = {f"#{d['id']} | Puesto {d['puesto']} | {fmt_periodo(d['periodo'])} | $ {float(d['monto_usd']):,.2f} - {d['descripcion']}": d for d in deudas_list}
+            dsel = ops_d[st.selectbox("2. Seleccionar Deuda para Editar o Eliminar", list(ops_d.keys()))]
+            with st.form("f_ed_deuda"):
+                c1, c2, c3 = st.columns(3)
+                ed_per = c1.text_input("Periodo (MM/AAAA)", value=fmt_periodo(dsel["periodo"]))
+                ed_usd = c2.number_input("Monto USD", value=float(dsel["monto_usd"] or 0.0), format="%.2f")
+                ed_bs = c3.number_input("Monto Bs.", value=float(dsel["monto"] or 0.0), format="%.2f")
+                ed_desc = st.text_input("Concepto", value=dsel.get("descripcion", ""))
+                ed_pag = st.selectbox("Estado", ["Pendiente", "Pagado"], index=1 if dsel.get("pagado") == 1 else 0)
+                col_b1, col_b2 = st.columns(2)
+                if col_b1.form_submit_button("Actualizar Deuda"):
+                    conn = get_conn(); conn.execute("UPDATE mensualidades SET periodo=?, monto=?, monto_usd=?, descripcion=?, pagado=? WHERE id=?", (fmt_periodo(ed_per), ed_bs, ed_usd, ed_desc, 1 if ed_pag == "Pagado" else 0, dsel["id"])); conn.commit(); conn.close()
+                    if dsel.get("usuario_id"): recalcular_saldo_usuario(dsel["usuario_id"])
+                    st.success("Deuda actualizada."); st.rerun()
+                if col_b2.form_submit_button("Eliminar Deuda"):
+                    conn = get_conn(); conn.execute("DELETE FROM mensualidades WHERE id=?", (dsel["id"],)); conn.commit(); conn.close()
+                    if dsel.get("usuario_id"): recalcular_saldo_usuario(dsel["usuario_id"])
+                    st.warning("Deuda eliminada."); st.rerun()
 
     with t_pag:
         vp1, vp2, vp3 = st.columns(3)
@@ -992,6 +1085,54 @@ elif st.session_state.rol == "admin":
                         st.warning(msg)
                         st.rerun()
 
+    with t_gas:
+        st.subheader("Control y Totalizacion de Gastos por Periodo")
+        tbcv = float(cfg.get("tasa_bcv") or 1.0)
+        conn = get_conn()
+        gastos_db = [dict(g) for g in conn.execute("SELECT * FROM gastos ORDER BY id DESC").fetchall()]
+        conn.close()
+        per_f_g = st.text_input("Filtrar Gastos por Periodo (MM/AAAA)", value=datetime.now().strftime("%m/%Y")).strip()
+        g_filt = [g for g in gastos_db if not per_f_g or fmt_periodo(per_f_g) == fmt_periodo(g["periodo"])]
+        c1, c2 = st.columns(2)
+        c1.metric("Total Gastos Periodo (Bs.)", f"Bs. {sum(float(x['monto'] or 0) for x in g_filt):,.2f}")
+        c2.metric("Total Gastos Periodo (USD)", f"$ {sum(float(x['monto_usd'] or 0) for x in g_filt):,.2f}")
+        if g_filt:
+            st.dataframe(pd.DataFrame(g_filt)[["id", "fecha", "periodo", "categoria", "descripcion", "proveedor", "metodo_pago", "referencia", "monto", "monto_usd"]], use_container_width=True, hide_index=True)
+        with st.expander("1. Registrar Nuevo Gasto"):
+            with st.form("f_new_gasto"):
+                g1, g2, g3 = st.columns(3)
+                gfch = g1.date_input("Fecha", value=datetime.now(), format="DD/MM/YYYY")
+                gper = g2.text_input("Periodo (MM/AAAA)", value=datetime.now().strftime("%m/%Y"))
+                gcat = g3.selectbox("Categoria", CATEGORIAS_GASTO)
+                g4, g5 = st.columns([2, 1])
+                gdesc = g4.text_input("Descripcion del Gasto")
+                gprov = g5.text_input("Proveedor / Beneficiario")
+                g6, g7, g8 = st.columns(3)
+                gmet = g6.selectbox("Como se Pago", METODOS_PAGO)
+                gref = g7.text_input("Referencia")
+                gmon = g8.selectbox("Moneda", ["BS", "USD"])
+                gmto = st.number_input("Monto", min_value=0.01, value=10.0, format="%.2f")
+                if st.form_submit_button("Guardar Gasto"):
+                    g_bs = round(gmto, 2) if gmon == "BS" else round(gmto * tbcv, 2)
+                    g_usd = round(gmto / tbcv, 2) if gmon == "BS" else round(gmto, 2)
+                    conn = get_conn(); conn.execute("INSERT INTO gastos (fecha,periodo,categoria,descripcion,proveedor,metodo_pago,referencia,moneda,monto,monto_usd,tasa_aplicada) VALUES (?,?,?,?,?,?,?,?,?,?,?)", (gfch.strftime("%d/%m/%Y"), fmt_periodo(gper), gcat, gdesc, gprov, gmet, gref, gmon, g_bs, g_usd, tbcv)); conn.commit(); conn.close(); st.success("Gasto registrado."); st.rerun()
+        if gastos_db:
+            ops_g = {f"#{g['id']} | {fmt_fecha(g['fecha'])} ({fmt_periodo(g['periodo'])}) | $ {float(g['monto_usd']):,.2f} - {g['descripcion']}": g for g in gastos_db}
+            gsel = ops_g[st.selectbox("2. Editar o Eliminar Gasto", list(ops_g.keys()))]
+            with st.form("f_ed_gasto"):
+                e1, e2, e3 = st.columns(3)
+                eg_per = e1.text_input("Periodo (MM/AAAA)", value=fmt_periodo(gsel["periodo"]))
+                eg_met = e2.selectbox("Como se Pago", METODOS_PAGO, index=METODOS_PAGO.index(gsel["metodo_pago"]) if gsel.get("metodo_pago") in METODOS_PAGO else 0)
+                eg_ref = e3.text_input("Referencia", value=gsel.get("referencia", ""))
+                eg_desc = st.text_input("Descripcion", value=gsel.get("descripcion", ""))
+                e4, e5 = st.columns(2)
+                eg_bs = e4.number_input("Monto Bs.", value=float(gsel["monto"] or 0.0), format="%.2f")
+                eg_usd = e5.number_input("Monto USD", value=float(gsel["monto_usd"] or 0.0), format="%.2f")
+                b1, b2 = st.columns(2)
+                if b1.form_submit_button("Actualizar Gasto"):
+                    conn = get_conn(); conn.execute("UPDATE gastos SET periodo=?, metodo_pago=?, referencia=?, descripcion=?, monto=?, monto_usd=? WHERE id=?", (fmt_periodo(eg_per), eg_met, eg_ref, eg_desc, eg_bs, eg_usd, gsel["id"])); conn.commit(); conn.close(); st.success("Gasto actualizado."); st.rerun()
+                if b2.form_submit_button("Eliminar Gasto"):
+                    conn = get_conn(); conn.execute("DELETE FROM gastos WHERE id=?", (gsel["id"],)); conn.commit(); conn.close(); st.warning("Gasto eliminado."); st.rerun()
     with t_bco:
         fb = st.file_uploader("Estado de Cuenta Bancario (.xlsx / .csv)", type=["xlsx", "csv"])
         if fb:
