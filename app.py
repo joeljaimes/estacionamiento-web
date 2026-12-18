@@ -123,19 +123,6 @@ def leer_df(sql, conn, params=()):
     return pd.DataFrame([dict(r) for r in rows], columns=cols)
 
 
-def agregar_fila_total(df, col_etiqueta, cols_sumar):
-    if df.empty:
-        return df
-    df_out = df.copy()
-    fila_tot = {c: "" for c in df_out.columns}
-    fila_tot[col_etiqueta] = f"TOTAL ({len(df_out)} reg.)"
-    for col in cols_sumar:
-        if col in df_out.columns:
-            df_out[col] = pd.to_numeric(df_out[col], errors="coerce").fillna(0.0)
-            fila_tot[col] = round(float(df_out[col].sum()), 2)
-    return pd.concat([df_out, pd.DataFrame([fila_tot])], ignore_index=True)
-
-
 @st.cache_resource
 def init_db():
     conn = get_conn()
@@ -279,81 +266,12 @@ def init_db():
     return True
 
 
-@st.cache_data(ttl=300)
+@st.cache_data(ttl=120)
 def get_config():
     conn = get_conn()
     r = conn.execute("SELECT * FROM configuracion LIMIT 1").fetchone()
     conn.close()
     return dict(r) if r else {}
-
-
-@st.cache_data(ttl=300)
-def get_usuarios_cache():
-    conn = get_conn()
-    rows = [dict(u) for u in conn.execute("SELECT * FROM usuarios ORDER BY puesto ASC").fetchall()]
-    conn.close()
-    for u in rows:
-        u["tipo_vehiculo"] = u.get("tipo_vehiculo") or "Carro"
-    return rows
-
-
-@st.cache_data(ttl=120)
-def get_resumen_admin_cache():
-    conn = get_conn()
-    stats = conn.execute("""
-        SELECT 
-            COUNT(*) AS cnt,
-            COALESCE(SUM(saldo), 0) AS sbs,
-            COALESCE(SUM(saldo_usd), 0) AS susd,
-            SUM(CASE WHEN COALESCE(tipo_vehiculo, 'Carro') = 'Carro' THEN 1 ELSE 0 END) AS cc,
-            SUM(CASE WHEN tipo_vehiculo = 'Moto' THEN 1 ELSE 0 END) AS cm
-        FROM usuarios WHERE activo = 1
-    """).fetchone()
-    pp = conn.execute("SELECT COUNT(*) AS c FROM pagos WHERE estado='Pendiente'").fetchone()["c"]
-    df_moro = leer_df(
-        "SELECT puesto AS Puesto, COALESCE(tipo_vehiculo,'Carro') AS Vehiculo, nombre AS Propietario, "
-        "cedula AS Cedula, telefono AS Telefono, email AS Correo, deuda_inicial_usd AS 'Deuda Ini USD', "
-        "saldo AS 'Saldo Bs.', saldo_usd AS 'Saldo USD' "
-        "FROM usuarios WHERE activo=1 ORDER BY saldo_usd DESC, puesto ASC",
-        conn
-    )
-    conn.close()
-    return dict(stats), pp, df_moro
-
-
-@st.cache_data(ttl=120)
-def get_historial_tasas_cache():
-    conn = get_conn()
-    df = leer_df("SELECT fecha AS Fecha, tasa AS 'Tasa Bs.', fuente AS Fuente FROM historial_tasas ORDER BY id DESC LIMIT 20", conn)
-    conn.close()
-    return df
-
-
-@st.cache_data(ttl=60)
-def get_pagos_cache(estado, periodo, query):
-    sql_p = "SELECT p.*, u.nombre AS nu, u.email AS eu, COALESCE(u.tipo_vehiculo,'Carro') AS tv FROM pagos p LEFT JOIN usuarios u ON p.usuario_id=u.id WHERE 1=1"
-    prm = []
-    if estado != "Todos":
-        sql_p += " AND p.estado=?"
-        prm.append(estado)
-    if periodo:
-        sql_p += " AND p.periodo=?"
-        prm.append(periodo)
-    if query:
-        sql_p += " AND (UPPER(p.puesto) LIKE ? OR UPPER(p.referencia) LIKE ?)"
-        prm.extend([f"%{query}%", f"%{query}%"])
-    sql_p += " ORDER BY p.id DESC LIMIT 50"
-
-    conn = get_conn()
-    rows = [dict(r) for r in conn.execute(sql_p, prm).fetchall()]
-    conn.close()
-    return rows
-
-
-def limpiar_caches_datos():
-    get_usuarios_cache.clear()
-    get_resumen_admin_cache.clear()
-    get_pagos_cache.clear()
 
 
 def consultar_tasa_bcv_online():
@@ -384,7 +302,6 @@ def guardar_tasa_bcv(nueva_tasa, fuente="Manual"):
     conn.commit()
     conn.close()
     get_config.clear()
-    get_historial_tasas_cache.clear()
 
 
 def recalcular_saldo_usuario(uid):
@@ -399,7 +316,6 @@ def recalcular_saldo_usuario(uid):
         cur.execute("UPDATE usuarios SET saldo = ?, saldo_usd = ? WHERE id = ?", (s_bs, s_usd, uid))
         conn.commit()
     conn.close()
-    limpiar_caches_datos()
 
 
 def generar_recibo_pdf(p, u, cfg):
@@ -571,118 +487,7 @@ def rechazar_pago(pid, motivo, cfg):
         )
         _, msg = enviar_correo(u_d.get("email", ""), f"Pago Rechazado - Ref. {p_d['referencia']}", html, cfg)
         return True, f"Rechazado. {msg}"
-    limpiar_caches_datos()
     return True, "Rechazado."
-
-
-@st.fragment
-def seccion_lista_edicion_puestos():
-    ulista = get_usuarios_cache()
-
-    with st.form("f_filtros_puestos", border=False):
-        fc1, fc2, fc3 = st.columns([3, 1.5, 1])
-        bq_in = fc1.text_input("Buscar puesto, nombre o cedula", key="in_bq_usr")
-        ft_in = fc2.selectbox("Filtrar Vehiculo", ["Todos", "Carro", "Moto"], key="in_ft_usr")
-        fc3.markdown("<div style='height: 28px;'></div>", unsafe_allow_html=True)
-        fc3.form_submit_button("Filtrar", use_container_width=True)
-
-    bq = bq_in.strip().lower()
-    ft = ft_in
-
-    if not ulista:
-        st.info("No hay puestos registrados. Usa la pestana 'Nuevo Puesto Individual' o 'Carga Masiva'.")
-        return
-
-    filt = [
-        u for u in ulista
-        if (ft == "Todos" or u["tipo_vehiculo"] == ft)
-        and (not bq or bq in u["puesto"].lower() or bq in u["nombre"].lower() or bq in str(u.get("cedula", "")).lower())
-    ]
-
-    if filt:
-        cols_u = ["puesto", "tipo_vehiculo", "nombre", "cedula", "telefono", "email", "deuda_inicial", "deuda_inicial_usd", "saldo", "saldo_usd"]
-        df_show = pd.DataFrame(filt)[cols_u].copy()
-        df_show.insert(0, "Editar", False)
-        ed_tabla = st.data_editor(
-            df_show,
-            use_container_width=True,
-            hide_index=True,
-            disabled=cols_u,
-            column_config={
-                "Editar": st.column_config.CheckboxColumn("Sel.", help="Marca la casilla para editar este puesto", default=False)
-            },
-            key="tabla_puestos_editor"
-        )
-        seleccionados = ed_tabla[ed_tabla["Editar"] == True]
-        if not seleccionados.empty:
-            puesto_sel = seleccionados.iloc[0]["puesto"]
-            ued = next((u for u in filt if u["puesto"] == puesto_sel), filt[0])
-        else:
-            ued = filt[0]
-    else:
-        st.warning("No se encontraron puestos con ese filtro.")
-        ued = ulista[0]
-
-    st.markdown(f"#### Editar Puesto: {ued['puesto']} ({ued['tipo_vehiculo']}) — {ued['nombre']}")
-    st.caption("Marca la casilla 'Sel.' en la tabla superior para cargar otro puesto aqui.")
-    with st.form(f"f_ed_u_{ued['id']}"):
-        e1, e2, e3, e4 = st.columns(4)
-        enom = e1.text_input("Nombre", value=ued["nombre"])
-        etv = e2.selectbox("Vehiculo", TIPOS_VEHICULO, index=TIPOS_VEHICULO.index(ued["tipo_vehiculo"]))
-        eced = e3.text_input("Cedula", value=ued.get("cedula", ""))
-        etel = e4.text_input("Telefono", value=ued.get("telefono", ""))
-        e5, e6, e7 = st.columns(3)
-        eem = e5.text_input("Correo", value=ued.get("email", ""))
-        edbs = e6.number_input("Deuda Ini (Bs.)", value=float(ued.get("deuda_inicial") or 0.0), format="%.2f")
-        edusd = e7.number_input("Deuda Ini (USD)", value=float(ued.get("deuda_inicial_usd") or 0.0), format="%.2f")
-
-        if st.form_submit_button("Actualizar Puesto", type="primary"):
-            conn = get_conn()
-            conn.execute(
-                "UPDATE usuarios SET nombre=?, tipo_vehiculo=?, cedula=?, telefono=?, email=?, deuda_inicial=?, deuda_inicial_usd=? WHERE id=?",
-                (enom.strip(), etv, eced.strip(), etel.strip(), eem.strip(), edbs, edusd, ued["id"])
-            )
-            conn.commit()
-            conn.close()
-            recalcular_saldo_usuario(ued["id"])
-            st.success(f"Puesto {ued['puesto']} actualizado.")
-            st.rerun(scope="fragment")
-
-
-@st.fragment
-def seccion_validacion_pagos(cfg):
-    with st.form("f_filtros_pagos", border=False):
-        vp1, vp2, vp3, vp4 = st.columns([1.5, 1.5, 2, 1])
-        fe_p = vp1.selectbox("Estado", ["Pendiente", "Aprobado", "Rechazado", "Todos"])
-        fp_p = vp2.text_input("Periodo (Opcional)", placeholder="2026-12").strip()
-        fq_p = vp3.text_input("Puesto o Ref. (Opcional)").strip().upper()
-        vp4.markdown("<div style='height: 28px;'></div>", unsafe_allow_html=True)
-        vp4.form_submit_button("Buscar", use_container_width=True)
-
-    plista = get_pagos_cache(fe_p, fp_p, fq_p)
-
-    if not plista:
-        st.info("Sin registros para esos filtros.")
-    for pr in plista:
-        with st.container(border=True):
-            st.write(f"**Puesto:** {pr['puesto']} ({pr['tv']}) — {pr.get('nu', '')} ({pr.get('eu', '')}) | **Estado:** `{pr['estado']}`")
-            st.write(f"**Periodo:** {pr['periodo']} | **Fecha:** {pr['fecha_pago']} | **Ref:** `{pr['referencia']}` | **Monto:** Bs. {float(pr['monto']):,.2f} ($ {float(pr['monto_usd']):,.2f}) | **Banco:** {pr['banco_origen']}")
-            if pr.get("comprobante_url"):
-                st.markdown(f"[Ver Comprobante]({pr['comprobante_url']})")
-            if pr["estado"] == "Pendiente":
-                c1, c2 = st.columns([1, 2])
-                if c1.button("Aprobar y Enviar Recibo", key=f"a_{pr['id']}", type="primary"):
-                    ok, msg = aprobar_pago(pr["id"], cfg)
-                    if ok:
-                        st.success(msg)
-                    else:
-                        st.error(msg)
-                    st.rerun(scope="fragment")
-                mot = c2.text_input("Motivo rechazo", key=f"m_{pr['id']}")
-                if c2.button("Rechazar", key=f"r_{pr['id']}"):
-                    ok, msg = rechazar_pago(pr["id"], mot.strip() or "Referencia no verificada.", cfg)
-                    st.warning(msg)
-                    st.rerun(scope="fragment")
 
 
 init_db()
@@ -775,22 +580,11 @@ if st.session_state.rol is None:
 elif st.session_state.rol == "usuario":
     conn = get_conn()
     u_row = conn.execute("SELECT * FROM usuarios WHERE id=?", (st.session_state.usuario_actual,)).fetchone()
+    conn.close()
     if not u_row:
-        conn.close()
         st.session_state.rol = None
         st.rerun()
     usr = dict(u_row)
-
-    df_m = leer_df(
-        "SELECT periodo AS Periodo, descripcion AS Concepto, monto AS 'Monto Bs.', monto_usd AS 'Monto USD', "
-        "tasa_aplicada AS 'Tasa BCV', fecha_emision AS Emision, "
-        "CASE WHEN pagado=1 THEN 'Pagado' ELSE 'Pendiente' END AS Estado "
-        "FROM mensualidades WHERE usuario_id=? ORDER BY id DESC LIMIT 60",
-        conn,
-        (usr["id"],)
-    )
-    pags = conn.execute("SELECT * FROM pagos WHERE usuario_id=? ORDER BY id DESC LIMIT 60", (usr["id"],)).fetchall()
-    conn.close()
 
     st.subheader(f"Bienvenido, {usr['nombre']} — Puesto {usr['puesto']} ({usr.get('tipo_vehiculo') or 'Carro'})")
     c1, c2, c3, c4 = st.columns(4)
@@ -802,20 +596,18 @@ elif st.session_state.rol == "usuario":
     t1, t2, t3, t4 = st.tabs(["Estado de Cuenta", "Reportar Pago", "Pagos y Recibos", "Mis Datos"])
 
     with t1:
+        conn = get_conn()
+        df_m = leer_df(
+            "SELECT periodo AS Periodo, descripcion AS Concepto, monto AS 'Monto Bs.', monto_usd AS 'Monto USD', "
+            "tasa_aplicada AS 'Tasa BCV', fecha_emision AS Emision, "
+            "CASE WHEN pagado=1 THEN 'Pagado' ELSE 'Pendiente' END AS Estado "
+            "FROM mensualidades WHERE usuario_id=? ORDER BY id DESC LIMIT 60",
+            conn,
+            (usr["id"],)
+        )
+        conn.close()
         if not df_m.empty:
-            df_m_tot = agregar_fila_total(df_m, "Periodo", ["Monto Bs.", "Monto USD"])
-            st.dataframe(
-                df_m_tot,
-                use_container_width=True,
-                hide_index=True,
-                column_config={
-                    "Monto Bs.": st.column_config.NumberColumn("Monto Bs.", format="%.2f"),
-                    "Monto USD": st.column_config.NumberColumn("Monto USD", format="%.2f")
-                }
-            )
-            tot_bs_m = pd.to_numeric(df_m["Monto Bs."], errors="coerce").fillna(0).sum()
-            tot_usd_m = pd.to_numeric(df_m["Monto USD"], errors="coerce").fillna(0).sum()
-            st.caption(f"**Total Facturado ({len(df_m)} cuotas):** Bs. {tot_bs_m:,.2f}  |  $ {tot_usd_m:,.2f} USD")
+            st.dataframe(df_m, use_container_width=True, hide_index=True)
         else:
             st.info("Sin mensualidades registradas.")
 
@@ -854,16 +646,14 @@ elif st.session_state.rol == "usuario":
                     )
                     conn.commit()
                     conn.close()
-                    limpiar_caches_datos()
                     st.success("Reporte enviado correctamente.")
 
     with t3:
+        conn = get_conn()
+        pags = conn.execute("SELECT * FROM pagos WHERE usuario_id=? ORDER BY id DESC LIMIT 60", (usr["id"],)).fetchall()
+        conn.close()
         if not pags:
             st.info("No hay pagos registrados.")
-        else:
-            tot_pag_bs = sum(float(p["monto"] or 0) for p in pags if p["estado"] == "Aprobado")
-            tot_pag_usd = sum(float(p["monto_usd"] or 0) for p in pags if p["estado"] == "Aprobado")
-            st.info(f"**Total Pagos Aprobados:** Bs. {tot_pag_bs:,.2f}  |  $ {tot_pag_usd:,.2f} USD")
         for p in pags:
             pd_r = dict(p)
             with st.container(border=True):
@@ -895,7 +685,6 @@ elif st.session_state.rol == "usuario":
                 conn.execute("UPDATE usuarios SET email=?, telefono=?, clave=? WHERE id=?", (em_u.strip(), tl_u.strip(), cl_u.strip(), usr["id"]))
                 conn.commit()
                 conn.close()
-                limpiar_caches_datos()
                 st.success("Datos actualizados.")
 
 elif st.session_state.rol == "admin":
@@ -910,10 +699,22 @@ elif st.session_state.rol == "admin":
     ])
 
     with t_res:
-        ru, pp, df_moro = get_resumen_admin_cache()
+        conn = get_conn()
+        ru = conn.execute("SELECT COUNT(*) AS cnt, COALESCE(SUM(saldo),0) AS sbs, COALESCE(SUM(saldo_usd),0) AS susd FROM usuarios WHERE activo=1").fetchone()
+        cc = conn.execute("SELECT COUNT(*) AS c FROM usuarios WHERE activo=1 AND COALESCE(tipo_vehiculo,'Carro')='Carro'").fetchone()["c"]
+        cm = conn.execute("SELECT COUNT(*) AS c FROM usuarios WHERE activo=1 AND tipo_vehiculo='Moto'").fetchone()["c"]
+        pp = conn.execute("SELECT COUNT(*) AS c FROM pagos WHERE estado='Pendiente'").fetchone()["c"]
+        df_moro = leer_df(
+            "SELECT puesto AS Puesto, COALESCE(tipo_vehiculo,'Carro') AS Vehiculo, nombre AS Propietario, "
+            "cedula AS Cedula, telefono AS Telefono, email AS Correo, deuda_inicial_usd AS 'Deuda Ini USD', "
+            "saldo AS 'Saldo Bs.', saldo_usd AS 'Saldo USD' "
+            "FROM usuarios WHERE activo=1 ORDER BY saldo_usd DESC, puesto ASC",
+            conn
+        )
+        conn.close()
 
         m1, m2, m3, m4 = st.columns(4)
-        m1.metric("Puestos Activos", f"{ru['cnt']} ({ru['cc'] or 0} Carros / {ru['cm'] or 0} Motos)")
+        m1.metric("Puestos Activos", f"{ru['cnt']} ({cc} Carros / {cm} Motos)")
         m2.metric("Por Cobrar (Bs.)", f"Bs. {float(ru['sbs']):,.2f}")
         m3.metric("Por Cobrar (USD)", f"$ {float(ru['susd']):,.2f}")
         m4.metric("Pagos Pendientes", pp)
@@ -921,31 +722,12 @@ elif st.session_state.rol == "admin":
         st.markdown("#### Estado de Cuenta General y Morosidad")
         if not df_moro.empty:
             solo_moro = st.checkbox("Mostrar solo puestos con saldo pendiente (> $0)")
-            df_ver = df_moro[df_moro["Saldo USD"] > 0].copy() if solo_moro else df_moro.copy()
-            df_ver_tot = agregar_fila_total(df_ver, "Puesto", ["Deuda Ini USD", "Saldo Bs.", "Saldo USD"])
-
-            st.dataframe(
-                df_ver_tot,
-                use_container_width=True,
-                hide_index=True,
-                column_config={
-                    "Deuda Ini USD": st.column_config.NumberColumn("Deuda Ini USD", format="%.2f"),
-                    "Saldo Bs.": st.column_config.NumberColumn("Saldo Bs.", format="%.2f"),
-                    "Saldo USD": st.column_config.NumberColumn("Saldo USD", format="%.2f")
-                }
-            )
-
-            tot_dini = pd.to_numeric(df_ver["Deuda Ini USD"], errors="coerce").fillna(0).sum()
-            tot_sbs = pd.to_numeric(df_ver["Saldo Bs."], errors="coerce").fillna(0).sum()
-            tot_susd = pd.to_numeric(df_ver["Saldo USD"], errors="coerce").fillna(0).sum()
-            st.caption(
-                f"**Totales ({len(df_ver)} puestos):** Deuda Ini USD: **$ {tot_dini:,.2f}**  |  "
-                f"Saldo Bs.: **Bs. {tot_sbs:,.2f}**  |  Saldo USD: **$ {tot_susd:,.2f}**"
-            )
+            df_ver = df_moro[df_moro["Saldo USD"] > 0] if solo_moro else df_moro
+            st.dataframe(df_ver, use_container_width=True, hide_index=True)
 
             buf_xl = io.BytesIO()
             with pd.ExcelWriter(buf_xl, engine="openpyxl") as writer:
-                df_ver_tot.to_excel(writer, index=False, sheet_name="Cobranza")
+                df_ver.to_excel(writer, index=False, sheet_name="Cobranza")
             st.download_button(
                 "Descargar Reporte en Excel (.xlsx)",
                 buf_xl.getvalue(),
@@ -973,39 +755,31 @@ elif st.session_state.rol == "admin":
                     st.success("Tasa guardada.")
                     st.rerun()
 
-        dft = get_historial_tasas_cache()
+        conn = get_conn()
+        dft = leer_df("SELECT fecha AS Fecha, tasa AS 'Tasa Bs.', fuente AS Fuente FROM historial_tasas ORDER BY id DESC LIMIT 20", conn)
+        conn.close()
         if not dft.empty:
             st.dataframe(dft, use_container_width=True, hide_index=True)
 
     with t_usr:
-        sub_lista, sub_nuevo, sub_masivo = st.tabs([
-            "Lista y Edicion de Puestos",
-            "Nuevo Puesto Individual",
-            "Carga Masiva (Excel / CSV)"
-        ])
-
-        with sub_lista:
-            seccion_lista_edicion_puestos()
-
-        with sub_nuevo:
-            st.markdown("#### Registrar Nuevo Puesto o Usuario")
+        with st.expander("1. Registrar Nuevo Puesto Individual"):
             with st.form("f_nusr"):
                 c1, c2, c3, c4 = st.columns(4)
-                pn = c1.text_input("Numero de Puesto").strip().upper()
-                tvn = c2.selectbox("Tipo de Vehiculo", TIPOS_VEHICULO)
-                nn = c3.text_input("Nombre Propietario").strip()
+                pn = c1.text_input("Puesto").strip().upper()
+                tvn = c2.selectbox("Vehiculo", TIPOS_VEHICULO)
+                nn = c3.text_input("Nombre").strip()
                 cn = c4.text_input("Cedula / RIF").strip()
                 c5, c6, c7 = st.columns(3)
                 tn = c5.text_input("Telefono").strip()
                 en = c6.text_input("Correo").strip()
-                cln = c7.text_input("Clave Acceso", value="1234").strip()
+                cln = c7.text_input("Clave", value="1234").strip()
                 c8, c9 = st.columns(2)
                 dbs = c8.number_input("Deuda Inicial (Bs.)", min_value=0.0, format="%.2f")
                 dusd = c9.number_input("Deuda Inicial (USD)", min_value=0.0, format="%.2f")
 
-                if st.form_submit_button("Guardar Nuevo Puesto", type="primary"):
+                if st.form_submit_button("Guardar Puesto"):
                     if not pn or not nn:
-                        st.error("Puesto y Nombre son obligatorios.")
+                        st.error("Puesto y Nombre obligatorios.")
                     else:
                         try:
                             conn = get_conn()
@@ -1016,14 +790,12 @@ elif st.session_state.rol == "admin":
                             )
                             conn.commit()
                             conn.close()
-                            limpiar_caches_datos()
-                            st.success(f"Puesto {pn} creado correctamente.")
+                            st.success(f"Puesto {pn} creado.")
                             st.rerun()
                         except Exception:
                             st.error("Ese puesto ya existe.")
 
-        with sub_masivo:
-            st.markdown("#### Carga Masiva de Puestos desde Excel o CSV")
+        with st.expander("2. Carga Masiva de Puestos desde Excel / CSV"):
             st.caption("Columnas esperadas: `puesto`, `tipo_vehiculo` (Carro o Moto), `nombre`, `cedula`, `telefono`, `email`, `deuda_inicial_usd`, `deuda_inicial`")
             plantilla = pd.DataFrame([{
                 "puesto": "C-01",
@@ -1041,7 +813,7 @@ elif st.session_state.rol == "admin":
             st.download_button("Descargar Plantilla Excel", b_pl.getvalue(), "Plantilla_Puestos.xlsx")
 
             up_u = st.file_uploader("Subir archivo de puestos (.xlsx o .csv)", type=["xlsx", "csv"], key="up_usr_xl")
-            if up_u and st.button("Importar Puestos", type="primary"):
+            if up_u and st.button("Importar Puestos"):
                 df_up = pd.read_csv(up_u) if up_u.name.endswith(".csv") else pd.read_excel(up_u)
                 df_up.columns = [str(c).strip().lower() for c in df_up.columns]
                 conn = get_conn()
@@ -1068,9 +840,53 @@ elif st.session_state.rol == "admin":
                         om += 1
                 conn.commit()
                 conn.close()
-                limpiar_caches_datos()
                 st.success(f"Importacion lista: {ins} puestos agregados, {om} omitidos (ya existian).")
                 st.rerun()
+
+        fc1, fc2 = st.columns([2, 1])
+        bq = fc1.text_input("Buscar puesto, nombre o cedula").strip().lower()
+        ft = fc2.selectbox("Filtrar Vehiculo", ["Todos", "Carro", "Moto"])
+
+        conn = get_conn()
+        ulista = [dict(u) for u in conn.execute("SELECT * FROM usuarios ORDER BY puesto ASC").fetchall()]
+        conn.close()
+
+        if ulista:
+            for u in ulista:
+                u["tipo_vehiculo"] = u.get("tipo_vehiculo") or "Carro"
+            filt = [
+                u for u in ulista
+                if (ft == "Todos" or u["tipo_vehiculo"] == ft)
+                and (not bq or bq in u["puesto"].lower() or bq in u["nombre"].lower() or bq in str(u.get("cedula", "")).lower())
+            ]
+            if filt:
+                cols_u = ["puesto", "tipo_vehiculo", "nombre", "cedula", "telefono", "email", "deuda_inicial", "deuda_inicial_usd", "saldo", "saldo_usd"]
+                st.dataframe(pd.DataFrame(filt)[cols_u], use_container_width=True, hide_index=True)
+
+            ops = {f"{u['puesto']} ({u['tipo_vehiculo']}) - {u['nombre']}": u for u in ulista}
+            ued = ops[st.selectbox("Editar Puesto", list(ops.keys()))]
+            with st.form("f_ed_u"):
+                e1, e2, e3, e4 = st.columns(4)
+                enom = e1.text_input("Nombre", value=ued["nombre"])
+                etv = e2.selectbox("Vehiculo", TIPOS_VEHICULO, index=TIPOS_VEHICULO.index(ued["tipo_vehiculo"]))
+                eced = e3.text_input("Cedula", value=ued.get("cedula", ""))
+                etel = e4.text_input("Telefono", value=ued.get("telefono", ""))
+                e5, e6, e7 = st.columns(3)
+                eem = e5.text_input("Correo", value=ued.get("email", ""))
+                edbs = e6.number_input("Deuda Ini (Bs.)", value=float(ued.get("deuda_inicial") or 0.0), format="%.2f")
+                edusd = e7.number_input("Deuda Ini (USD)", value=float(ued.get("deuda_inicial_usd") or 0.0), format="%.2f")
+
+                if st.form_submit_button("Actualizar Puesto"):
+                    conn = get_conn()
+                    conn.execute(
+                        "UPDATE usuarios SET nombre=?, tipo_vehiculo=?, cedula=?, telefono=?, email=?, deuda_inicial=?, deuda_inicial_usd=? WHERE id=?",
+                        (enom.strip(), etv, eced.strip(), etel.strip(), eem.strip(), edbs, edusd, ued["id"])
+                    )
+                    conn.commit()
+                    conn.close()
+                    recalcular_saldo_usuario(ued["id"])
+                    st.success("Puesto actualizado.")
+                    st.rerun()
 
     with t_fac:
         tbcv = float(cfg.get("tasa_bcv") or 1.0)
@@ -1127,11 +943,54 @@ elif st.session_state.rol == "admin":
                         )
                     conn.commit()
                     conn.close()
-                    limpiar_caches_datos()
                     st.success(f"Facturado {per_f}: {cc} Carros, {cm} Motos ({om} omitidos por duplicado).")
 
     with t_pag:
-        seccion_validacion_pagos(cfg)
+        vp1, vp2, vp3 = st.columns(3)
+        fe_p = vp1.selectbox("Estado", ["Pendiente", "Aprobado", "Rechazado", "Todos"])
+        fp_p = vp2.text_input("Periodo (Opcional)", placeholder="2026-12").strip()
+        fq_p = vp3.text_input("Puesto o Ref. (Opcional)").strip().upper()
+
+        sql_p = "SELECT p.*, u.nombre AS nu, u.email AS eu, COALESCE(u.tipo_vehiculo,'Carro') AS tv FROM pagos p LEFT JOIN usuarios u ON p.usuario_id=u.id WHERE 1=1"
+        prm = []
+        if fe_p != "Todos":
+            sql_p += " AND p.estado=?"
+            prm.append(fe_p)
+        if fp_p:
+            sql_p += " AND p.periodo=?"
+            prm.append(fp_p)
+        if fq_p:
+            sql_p += " AND (UPPER(p.puesto) LIKE ? OR UPPER(p.referencia) LIKE ?)"
+            prm.extend([f"%{fq_p}%", f"%{fq_p}%"])
+        sql_p += " ORDER BY p.id DESC LIMIT 50"
+
+        conn = get_conn()
+        plista = conn.execute(sql_p, prm).fetchall()
+        conn.close()
+
+        if not plista:
+            st.info("Sin registros para esos filtros.")
+        for p in plista:
+            pr = dict(p)
+            with st.container(border=True):
+                st.write(f"**Puesto:** {pr['puesto']} ({pr['tv']}) — {pr.get('nu', '')} ({pr.get('eu', '')}) | **Estado:** `{pr['estado']}`")
+                st.write(f"**Periodo:** {pr['periodo']} | **Fecha:** {pr['fecha_pago']} | **Ref:** `{pr['referencia']}` | **Monto:** Bs. {float(pr['monto']):,.2f} ($ {float(pr['monto_usd']):,.2f}) | **Banco:** {pr['banco_origen']}")
+                if pr.get("comprobante_url"):
+                    st.markdown(f"[Ver Comprobante]({pr['comprobante_url']})")
+                if pr["estado"] == "Pendiente":
+                    c1, c2 = st.columns([1, 2])
+                    if c1.button("Aprobar y Enviar Recibo", key=f"a_{pr['id']}", type="primary"):
+                        ok, msg = aprobar_pago(pr["id"], cfg)
+                        if ok:
+                            st.success(msg)
+                        else:
+                            st.error(msg)
+                        st.rerun()
+                    mot = c2.text_input("Motivo rechazo", key=f"m_{pr['id']}")
+                    if c2.button("Rechazar", key=f"r_{pr['id']}"):
+                        ok, msg = rechazar_pago(pr["id"], mot.strip() or "Referencia no verificada.", cfg)
+                        st.warning(msg)
+                        st.rerun()
 
     with t_bco:
         fb = st.file_uploader("Estado de Cuenta Bancario (.xlsx / .csv)", type=["xlsx", "csv"])
