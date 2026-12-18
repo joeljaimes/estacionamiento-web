@@ -777,22 +777,78 @@ c_sec = cfg.get("color_secundario") or "#2563EB"
 
 st.markdown(f"""
 <style>
+/* Estilo Corporativo SAP Fiori / ERP */
+.stApp {{
+    background-color: #F5F6F7;
+    color: #32363A;
+    font-family: "72", "Segoe UI", Arial, sans-serif;
+}}
+section[data-testid="stSidebar"] {{
+    background-color: #FFFFFF;
+    border-right: 1px solid #D9D9D9;
+}}
 .header-corp {{
-    background: linear-gradient(90deg, {c_prim} 0%, {c_sec} 100%);
-    padding: 18px 24px;
-    border-radius: 8px;
+    background: linear-gradient(90deg, #0854A0 0%, #0A6ED1 100%);
+    padding: 16px 24px;
+    border-radius: 4px;
+    border-bottom: 3px solid #003B73;
     color: white;
     margin-bottom: 18px;
+    box-shadow: 0 2px 6px rgba(0,0,0,0.08);
 }}
 .header-corp h1 {{
     margin: 0;
-    font-size: 1.55rem;
+    font-size: 1.45rem;
+    font-weight: 600;
     color: white;
+    letter-spacing: 0.2px;
 }}
 .header-corp p {{
     margin: 4px 0 0 0;
-    font-size: 0.9rem;
-    opacity: 0.92;
+    font-size: 0.88rem;
+    opacity: 0.95;
+}}
+/* Tarjetas de Metricas estilo SAP Tile */
+div[data-testid="stMetric"] {{
+    background-color: #FFFFFF;
+    border: 1px solid #D9D9D9;
+    border-top: 3px solid #0A6ED1;
+    border-radius: 4px;
+    padding: 12px 16px;
+    box-shadow: 0 1px 3px rgba(0,0,0,0.05);
+}}
+div[data-testid="stMetricLabel"] {{
+    color: #515559;
+    font-weight: 600;
+    font-size: 0.82rem;
+    text-transform: uppercase;
+}}
+div[data-testid="stMetricValue"] {{
+    color: #0854A0;
+    font-weight: 700;
+}}
+/* Botones estilo SAP */
+.stButton > button[kind="primary"], div[data-testid="stFormSubmitButton"] > button {{
+    background-color: #0A6ED1 !important;
+    color: #FFFFFF !important;
+    border: 1px solid #0854A0 !important;
+    border-radius: 4px !important;
+    font-weight: 600 !important;
+}}
+.stButton > button[kind="primary"]:hover, div[data-testid="stFormSubmitButton"] > button:hover {{
+    background-color: #0854A0 !important;
+}}
+.stButton > button:not([kind="primary"]) {{
+    background-color: #FFFFFF;
+    color: #0A6ED1;
+    border: 1px solid #0A6ED1;
+    border-radius: 4px;
+}}
+/* Formularios y Contenedores */
+div[data-testid="stForm"], div[data-testid="stExpander"] {{
+    background-color: #FFFFFF;
+    border: 1px solid #D9D9D9;
+    border-radius: 4px;
 }}
 </style>
 """, unsafe_allow_html=True)
