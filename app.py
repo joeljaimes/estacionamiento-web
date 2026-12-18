@@ -129,10 +129,24 @@ class TursoConnectionWrapper:
             pass
 
 
-def get_conn():
+@st.cache_resource
+def _raw_turso_conn():
     url = st.secrets["TURSO_DATABASE_URL"].strip()
     token = st.secrets["TURSO_AUTH_TOKEN"].strip()
-    return TursoConnectionWrapper(libsql.connect(database=url, auth_token=token))
+    return libsql.connect(database=url, auth_token=token)
+
+class NoCloseConn(TursoConnectionWrapper):
+    def close(self):
+        pass
+
+def get_conn():
+    try:
+        c = _raw_turso_conn()
+        c.execute("SELECT 1")
+        return NoCloseConn(c)
+    except Exception:
+        _raw_turso_conn.clear()
+        return NoCloseConn(_raw_turso_conn())
 
 
 def leer_df(sql, conn, params=()):
@@ -628,9 +642,9 @@ elif st.session_state.rol == "usuario":
     c3.metric("Saldo Pendiente (Bs.)", f"Bs. {float(usr.get('saldo', 0)):,.2f}")
     c4.metric("Saldo Pendiente (USD)", f"$ {float(usr.get('saldo_usd', 0)):,.2f}")
 
-    t1, t2, t3, t4, t5 = st.tabs(["Estado de Cuenta", "Reportar Pago", "Pagos y Recibos", "Estado de Resultado", "Mis Datos"])
+    sec_u = st.sidebar.radio("Menu Propietario", ["Estado de Cuenta", "Reportar Pago", "Pagos y Recibos", "Estado de Resultado", "Mis Datos"])
 
-    with t1:
+    if sec_u == "Estado de Cuenta":
         conn = get_conn()
         df_m = leer_df(
             "SELECT periodo AS Periodo, descripcion AS Concepto, monto AS 'Monto Bs.', monto_usd AS 'Monto USD', "
@@ -646,7 +660,7 @@ elif st.session_state.rol == "usuario":
         else:
             st.info("Sin mensualidades registradas.")
 
-    with t2:
+    elif sec_u == "Reportar Pago":
         st.caption(f"Receptor: {cfg.get('banco_receptor')} | {cfg.get('cuenta_receptora')} | PM: {cfg.get('pago_movil_tel')} ({cfg.get('pago_movil_ci')})")
         with st.form("f_rep_pago"):
             ca, cb = st.columns(2)
@@ -683,7 +697,7 @@ elif st.session_state.rol == "usuario":
                     conn.close()
                     st.success("Reporte enviado correctamente.")
 
-    with t3:
+    elif sec_u == "Pagos y Recibos":
         conn = get_conn()
         pags = conn.execute("SELECT * FROM pagos WHERE usuario_id=? ORDER BY id DESC LIMIT 60", (usr["id"],)).fetchall()
         conn.close()
@@ -710,7 +724,7 @@ elif st.session_state.rol == "usuario":
                 else:
                     ci.warning("PENDIENTE DE REVISION")
 
-    with t4:
+    elif sec_u == "Estado de Resultado":
         st.markdown("#### Estado de Resultado (Ingresos vs. Egresos)")
         df_ing = pd.DataFrame(cached_query("SELECT periodo, monto, monto_usd FROM pagos WHERE estado='Aprobado'"))
         df_egr = pd.DataFrame(cached_query("SELECT fecha, periodo, categoria, descripcion, proveedor, metodo_pago, referencia, monto, monto_usd FROM gastos"))
@@ -745,7 +759,7 @@ elif st.session_state.rol == "usuario":
         st.dataframe(pd.DataFrame([{"Partida": "(+) INGRESOS", "Monto Bs.": t_ing_bs, "Monto USD": t_ing_usd}, {"Partida": "(-) GASTOS", "Monto Bs.": -t_egr_bs, "Monto USD": -t_egr_usd}, {"Partida": "(=) RESULTADO NETO", "Monto Bs.": round(t_ing_bs - t_egr_bs, 2), "Monto USD": round(t_ing_usd - t_egr_usd, 2)}]), use_container_width=True, hide_index=True)
         if not egr_f.empty:
             st.dataframe(egr_f[["fecha", "periodo_norm", "categoria", "descripcion", "metodo_pago", "monto", "monto_usd"]], use_container_width=True, hide_index=True)
-    with t5:
+    elif sec_u == "Mis Datos":
         with st.form("f_perf"):
             em_u = st.text_input("Correo", value=usr.get("email", ""))
             tl_u = st.text_input("Telefono", value=usr.get("telefono", ""))
@@ -758,11 +772,20 @@ elif st.session_state.rol == "usuario":
                 st.success("Datos actualizados.")
 
 elif st.session_state.rol == "admin":
-    t_res, t_tasa, t_usr, t_fac, t_pag, t_gas, t_bco, t_cfg = st.tabs(["Resumen y Reportes","Tasa BCV","Puestos y Usuarios","Facturacion y Deudas","Validacion de Pagos","Gastos y Egresos","Conciliacion Bancaria","Configuracion"])
+    sec_a = st.sidebar.radio("Modulos Administracion", ["Resumen y Reportes","Tasa BCV","Puestos y Usuarios","Facturacion y Deudas","Validacion de Pagos","Gastos y Egresos","Conciliacion Bancaria","Configuracion"])
 
-    with t_res:
-        conn = get_conn()
-        ru = conn.execute("SELECT COUNT(*) AS cnt, COALESCE(SUM(saldo),0) AS sbs, COALESCE(SUM(saldo_usd),0) AS susd FROM usuarios WHERE activo=1").fetchone()
+    if sec_a == "Resumen y Reportes":
+        res_u_list = cached_query("SELECT puesto, COALESCE(tipo_vehiculo,'Carro') AS tv, nombre, cedula, telefono, email, deuda_inicial_usd, saldo, saldo_usd FROM usuarios WHERE activo=1 ORDER BY saldo_usd DESC, puesto ASC")
+        pp = cached_query("SELECT COUNT(*) AS c FROM pagos WHERE estado='Pendiente'")[0]["c"]
+        cnt_u = len(res_u_list)
+        cc = sum(1 for x in res_u_list if x["tv"] == "Carro")
+        cm = sum(1 for x in res_u_list if x["tv"] == "Moto")
+        sbs_tot = sum(float(x["saldo"] or 0) for x in res_u_list)
+        susd_tot = sum(float(x["saldo_usd"] or 0) for x in res_u_list)
+        df_moro = pd.DataFrame([{"Puesto": x["puesto"], "Vehiculo": x["tv"], "Propietario": x["nombre"], "Cedula": x["cedula"], "Telefono": x["telefono"], "Correo": x["email"], "Deuda Ini USD": x["deuda_inicial_usd"], "Saldo Bs.": x["saldo"], "Saldo USD": x["saldo_usd"]} for x in res_u_list])
+        if False:
+            conn = get_conn()
+            ru = None
         cc = conn.execute("SELECT COUNT(*) AS c FROM usuarios WHERE activo=1 AND COALESCE(tipo_vehiculo,'Carro')='Carro'").fetchone()["c"]
         cm = conn.execute("SELECT COUNT(*) AS c FROM usuarios WHERE activo=1 AND tipo_vehiculo='Moto'").fetchone()["c"]
         pp = conn.execute("SELECT COUNT(*) AS c FROM pagos WHERE estado='Pendiente'").fetchone()["c"]
@@ -776,9 +799,9 @@ elif st.session_state.rol == "admin":
         conn.close()
 
         m1, m2, m3, m4 = st.columns(4)
-        m1.metric("Puestos Activos", f"{ru['cnt']} ({cc} Carros / {cm} Motos)")
-        m2.metric("Por Cobrar (Bs.)", f"Bs. {float(ru['sbs']):,.2f}")
-        m3.metric("Por Cobrar (USD)", f"$ {float(ru['susd']):,.2f}")
+        m1.metric("Puestos Activos", f"{cnt_u} ({cc} Carros / {cm} Motos)")
+        m2.metric("Por Cobrar (Bs.)", f"Bs. {sbs_tot:,.2f}")
+        m3.metric("Por Cobrar (USD)", f"$ {susd_tot:,.2f}")
         m4.metric("Pagos Pendientes", pp)
 
         st.markdown("#### Estado de Cuenta General y Morosidad")
@@ -797,7 +820,7 @@ elif st.session_state.rol == "admin":
                 "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
             )
 
-    with t_tasa:
+    elif sec_a == "Tasa BCV":
         c1, c2 = st.columns(2)
         with c1:
             st.info(f"Tasa actual: **Bs. {float(cfg.get('tasa_bcv', 1.0)):,.2f}** ({cfg.get('fecha_tasa_bcv', 'N/A')})")
@@ -823,7 +846,7 @@ elif st.session_state.rol == "admin":
         if not dft.empty:
             st.dataframe(dft, use_container_width=True, hide_index=True)
 
-    with t_usr:
+    elif sec_a == "Puestos y Usuarios":
         with st.expander("1. Registrar Nuevo Puesto Individual"):
             with st.form("f_nusr"):
                 c1, c2, c3, c4 = st.columns(4)
@@ -948,7 +971,7 @@ elif st.session_state.rol == "admin":
                     st.success("Puesto actualizado.")
                     limpiar_caches(); st.rerun()
 
-    with t_fac:
+    elif sec_a == "Facturacion y Deudas":
         tbcv = float(cfg.get("tasa_bcv") or 1.0)
         st.caption(f"Tasa BCV activa: Bs. {tbcv:,.2f} / USD")
         with st.form("f_fac"):
@@ -1045,7 +1068,7 @@ elif st.session_state.rol == "admin":
                     if dsel.get("usuario_id"): recalcular_saldo_usuario(dsel["usuario_id"])
                     st.warning("Deuda eliminada."); limpiar_caches(); st.rerun()
 
-    with t_pag:
+    elif sec_a == "Validacion de Pagos":
         vp1, vp2, vp3 = st.columns(3)
         fe_p = vp1.selectbox("Estado", ["Pendiente", "Aprobado", "Rechazado", "Todos"])
         fp_p = vp2.text_input("Periodo (Opcional)", placeholder="2026-12").strip()
@@ -1092,7 +1115,7 @@ elif st.session_state.rol == "admin":
                         st.warning(msg)
                         limpiar_caches(); st.rerun()
 
-    with t_gas:
+    elif sec_a == "Gastos y Egresos":
         st.subheader("Control y Totalizacion de Gastos por Periodo")
         tbcv = float(cfg.get("tasa_bcv") or 1.0)
         gastos_db = cached_query("SELECT * FROM gastos ORDER BY id DESC")
@@ -1138,7 +1161,7 @@ elif st.session_state.rol == "admin":
                     conn = get_conn(); conn.execute("UPDATE gastos SET periodo=?, metodo_pago=?, referencia=?, descripcion=?, monto=?, monto_usd=? WHERE id=?", (fmt_periodo(eg_per), eg_met, eg_ref, eg_desc, eg_bs, eg_usd, gsel["id"])); conn.commit(); conn.close(); st.success("Gasto actualizado."); limpiar_caches(); st.rerun()
                 if b2.form_submit_button("Eliminar Gasto"):
                     conn = get_conn(); conn.execute("DELETE FROM gastos WHERE id=?", (gsel["id"],)); conn.commit(); conn.close(); st.warning("Gasto eliminado."); limpiar_caches(); st.rerun()
-    with t_bco:
+    elif sec_a == "Conciliacion Bancaria":
         fb = st.file_uploader("Estado de Cuenta Bancario (.xlsx / .csv)", type=["xlsx", "csv"])
         if fb:
             dfb = pd.read_csv(fb, dtype=str) if fb.name.endswith(".csv") else pd.read_excel(fb, dtype=str)
@@ -1157,7 +1180,7 @@ elif st.session_state.rol == "admin":
                         cnt += 1
                 st.success(f"Conciliados y aprobados: {cnt} pagos.")
 
-    with t_cfg:
+    elif sec_a == "Configuracion":
         with st.form("f_cfg"):
             c1, c2 = st.columns(2)
             ne = c1.text_input("Empresa", value=cfg.get("nombre_empresa", ""))
