@@ -1,4 +1,4 @@
-import streamlit as st
+﻿import streamlit as st
 import libsql_experimental as libsql
 import pandas as pd
 import requests
@@ -14,7 +14,7 @@ from reportlab.lib import colors
 
 st.set_page_config(
     page_title="Gestion de Estacionamiento ERP",
-    page_icon="▪",
+    page_icon="🅿️",
     layout="wide",
     initial_sidebar_state="expanded"
 )
@@ -627,29 +627,34 @@ st.session_state.setdefault("usuario_actual", None)
 with st.sidebar:
     st.subheader("Acceso al Sistema")
     if st.session_state.rol is None:
-        perfil = st.radio("Perfil", ["Propietario / Usuario", "Administrador"])
-        if perfil == "Propietario / Usuario":
+        es_ruta_admin = str(st.query_params.get("admin", "")).strip().lower() in ("1", "true", "si")
+        if not es_ruta_admin:
+            st.caption("Portal de Propietarios")
             p_in = st.text_input("Numero de Puesto").strip().upper()
             cl_in = st.text_input("Clave de Acceso", type="password")
-            if st.button("Ingresar como Usuario", use_container_width=True):
+            if st.button("Ingresar", use_container_width=True, type="primary"):
                 conn = get_conn()
                 u_c = conn.execute("SELECT * FROM usuarios WHERE UPPER(puesto)=? AND activo=1", (p_in,)).fetchone()
-                u = u_c if (u_c and verificar_clave(cl_in, u_c["clave"])) else None
                 conn.close()
+                u = u_c if (u_c and verificar_clave(cl_in, u_c["clave"])) else None
                 if u:
                     st.session_state.rol = "usuario"
                     st.session_state.usuario_actual = u["id"]
-                    limpiar_caches(); st.rerun()
+                    st.rerun()
                 else:
                     st.error("Puesto o clave incorrectos.")
         else:
+            st.warning("Acceso Administrativo")
             ap_in = st.text_input("Clave Administrador", type="password")
-            if st.button("Ingresar como Administrador", use_container_width=True):
+            if st.button("Ingresar como Administrador", use_container_width=True, type="primary"):
                 if verificar_clave(ap_in, cfg.get("admin_pass", "admin123")):
                     st.session_state.rol = "admin"
-                    limpiar_caches(); st.rerun()
+                    st.rerun()
                 else:
                     st.error("Clave incorrecta.")
+            if st.button("Volver a Portal Propietarios", use_container_width=True):
+                st.query_params.clear()
+                st.rerun()
     else:
         st.success(f"Sesion: {st.session_state.rol.upper()}")
         if st.button("Cerrar Sesion", use_container_width=True):
