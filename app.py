@@ -50,6 +50,17 @@ BANCOS_VENEZUELA = [
 TIPOS_VEHICULO = ["Carro", "Moto"]
 CATEGORIAS_GASTO = ["Vigilancia y Seguridad","Limpieza y Mantenimiento","Servicios Publicos (Luz/Agua/Internet)","Reparaciones e Infraestructura","Administracion y Papeleria","Impuestos y Comisiones Bancarias","Otros Egresos"]
 METODOS_PAGO = ["Transferencia", "Pago Movil", "Efectivo USD", "Efectivo Bs.", "Zelle"]
+def formatear_puesto_vehiculo(puesto_raw, tipo_vehiculo):
+    p = str(puesto_raw or "").strip().upper()
+    if str(tipo_vehiculo).strip().capitalize() == "Moto":
+        digits = "".join(ch for ch in p if ch.isdigit())
+        if digits:
+            num = int(digits)
+            if 1 <= num <= 50:
+                return f"M-{num:02d}"
+        return p if p.startswith("M-") else f"M-{p}"
+    return p
+
 def fmt_fecha(val):
     if not val: return ""
     s = str(val).strip()
@@ -874,7 +885,7 @@ with st.sidebar:
         es_ruta_admin = "gerencia" in st.query_params or str(st.query_params.get("modo", "")).strip().lower() == "gerencia"
         if not es_ruta_admin:
             st.caption("Portal de Propietarios")
-            p_in = st.text_input("Numero de Puesto").strip().upper()
+            p_in = st.text_input("Numero de Puesto (Carro: 1-208 | Moto: M-01 a M-50)").strip().upper()
             cl_in = st.text_input("Clave de Acceso", type="password")
             if st.button("Ingresar", use_container_width=True, type="primary"):
                 conn = get_conn()
@@ -1182,21 +1193,52 @@ elif st.session_state.rol == "admin":
                     if not pn or not nn:
                         st.error("Puesto y Nombre obligatorios.")
                     else:
+                        pn_fmt = formatear_puesto_vehiculo(pn, tvn)
                         try:
                             conn = get_conn()
                             conn.execute(
                                 "INSERT INTO usuarios (puesto,tipo_vehiculo,nombre,cedula,telefono,email,clave,deuda_inicial,deuda_inicial_usd,saldo,saldo_usd) "
                                 "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-                                (pn, tvn, nn, cn, tn, en, hash_clave(cln or "1234"), dbs, dusd, dbs, dusd)
+                                (pn_fmt, tvn, nn, cn, tn, en, hash_clave(cln or "1234"), dbs, dusd, dbs, dusd)
                             )
                             conn.commit()
                             conn.close()
-                            st.success(f"Puesto {pn} creado.")
+                            st.success(f"Puesto {pn_fmt} creado.")
                             limpiar_caches(); st.rerun()
                         except Exception:
                             st.error("Ese puesto ya existe.")
 
-        with st.expander("2. Carga Masiva de Puestos desde Excel / CSV"):
+        with st.expander("2. Generar Correlativo de Puestos de Moto (M-01 al M-50)"):
+            st.caption("Crea automaticamente los puestos de moto con identificador M-01 hasta M-50 sin afectar los puestos de carros (1 al 208).")
+            gm1, gm2, gm3 = st.columns(3)
+            m_desde = gm1.number_input("Desde Nro", min_value=1, max_value=50, value=1, step=1)
+            m_hasta = gm2.number_input("Hasta Nro", min_value=1, max_value=50, value=50, step=1)
+            m_pref_nom = gm3.text_input("Nombre Base Propietario", value="Propietario Moto")
+            if st.button("Generar Puestos de Moto (M-01..M-50)", type="primary"):
+                if m_desde > m_hasta:
+                    st.error("El numero inicial no puede ser mayor al final.")
+                else:
+                    conn = get_conn()
+                    cur = conn.cursor()
+                    creados, omitidos = 0, 0
+                    clave_def = hash_clave("1234")
+                    for i in range(int(m_desde), int(m_hasta) + 1):
+                        cod_m = f"M-{i:02d}"
+                        try:
+                            cur.execute(
+                                "INSERT INTO usuarios (puesto,tipo_vehiculo,nombre,clave,deuda_inicial,deuda_inicial_usd,saldo,saldo_usd,activo) VALUES (?,?,?,?,0,0,0,0,1)",
+                                (cod_m, "Moto", f"{m_pref_nom.strip()} {i:02d}", clave_def)
+                            )
+                            creados += 1
+                        except Exception:
+                            omitidos += 1
+                    conn.commit()
+                    conn.close()
+                    limpiar_caches()
+                    st.success(f"Correlativo generado: {creados} puestos de moto creados ({omitidos} ya existian).")
+                    st.rerun()
+
+        with st.expander("3. Carga Masiva de Puestos desde Excel / CSV"):
             st.caption("Columnas esperadas: `puesto`, `tipo_vehiculo` (Carro o Moto), `nombre`, `cedula`, `telefono`, `email`, `deuda_inicial_usd`, `deuda_inicial`")
             plantilla = pd.DataFrame([{
                 "puesto": "C-01",
@@ -1228,6 +1270,7 @@ elif st.session_state.rol == "admin":
                     tv = str(r.get("tipo_vehiculo", "Carro")).strip().capitalize()
                     if tv not in TIPOS_VEHICULO:
                         tv = "Carro"
+                    pst = formatear_puesto_vehiculo(pst, tv)
                     d_usd = float(r.get("deuda_inicial_usd", 0) or 0)
                     d_bs = float(r.get("deuda_inicial", 0) or 0)
                     try:
@@ -1264,29 +1307,65 @@ elif st.session_state.rol == "admin":
 
             ops = {f"{u['puesto']} ({u['tipo_vehiculo']}) - {u['nombre']}": u for u in ulista}
             ued = ops[st.selectbox("Editar Puesto", list(ops.keys()))]
-            with st.form("f_ed_u"):
-                e1, e2, e3, e4 = st.columns(4)
-                enom = e1.text_input("Nombre", value=ued["nombre"])
-                etv = e2.selectbox("Vehiculo", TIPOS_VEHICULO, index=TIPOS_VEHICULO.index(ued["tipo_vehiculo"]))
-                eced = e3.text_input("Cedula", value=ued.get("cedula", ""))
-                etel = e4.text_input("Telefono", value=ued.get("telefono", ""))
-                e5, e6, e7 = st.columns(3)
-                eem = e5.text_input("Correo", value=ued.get("email", ""))
-                edbs = e6.number_input("Deuda Ini (Bs.)", value=float(ued.get("deuda_inicial") or 0.0), format="%.2f")
-                edusd = e7.number_input("Deuda Ini (USD)", value=float(ued.get("deuda_inicial_usd") or 0.0), format="%.2f")
-                nclave_u = st.text_input("Restablecer Clave Propietario (dejar vacio para conservar actual)", value="", type="password")
+            col_ed_form, col_del_u = st.columns([3, 1])
+            with col_ed_form:
+                with st.form("f_ed_u"):
+                    e0, e1, e2 = st.columns([1, 2, 1])
+                    epst = e0.text_input("Puesto", value=ued["puesto"]).strip().upper()
+                    enom = e1.text_input("Nombre", value=ued["nombre"])
+                    etv = e2.selectbox("Vehiculo", TIPOS_VEHICULO, index=TIPOS_VEHICULO.index(ued["tipo_vehiculo"]))
+                    e3, e4, e5 = st.columns(3)
+                    eced = e3.text_input("Cedula", value=ued.get("cedula", ""))
+                    etel = e4.text_input("Telefono", value=ued.get("telefono", ""))
+                    eem = e5.text_input("Correo", value=ued.get("email", ""))
+                    e6, e7 = st.columns(2)
+                    edbs = e6.number_input("Deuda Ini (Bs.)", value=float(ued.get("deuda_inicial") or 0.0), format="%.2f")
+                    edusd = e7.number_input("Deuda Ini (USD)", value=float(ued.get("deuda_inicial_usd") or 0.0), format="%.2f")
+                    nclave_u = st.text_input("Restablecer Clave Propietario (dejar vacio para conservar actual)", value="", type="password")
+                    if st.form_submit_button("Actualizar Puesto", type="primary"):
+                        epst_final = formatear_puesto_vehiculo(epst, etv)
+                        if not epst_final or not enom.strip():
+                            st.error("El numero de puesto y el nombre son obligatorios.")
+                        else:
+                            conn = get_conn()
+                            existe_p = conn.execute("SELECT id FROM usuarios WHERE UPPER(puesto)=? AND id<>?", (epst_final, ued["id"])).fetchone()
+                            if existe_p:
+                                conn.close()
+                                st.error(f"Ya existe otro registro con el puesto {epst_final}.")
+                            else:
+                                if nclave_u.strip():
+                                    conn.execute(
+                                        "UPDATE usuarios SET puesto=?, nombre=?, tipo_vehiculo=?, cedula=?, telefono=?, email=?, deuda_inicial=?, deuda_inicial_usd=?, clave=? WHERE id=?",
+                                        (epst_final, enom.strip(), etv, eced.strip(), etel.strip(), eem.strip(), edbs, edusd, hash_clave(nclave_u), ued["id"])
+                                    )
+                                else:
+                                    conn.execute(
+                                        "UPDATE usuarios SET puesto=?, nombre=?, tipo_vehiculo=?, cedula=?, telefono=?, email=?, deuda_inicial=?, deuda_inicial_usd=? WHERE id=?",
+                                        (epst_final, enom.strip(), etv, eced.strip(), etel.strip(), eem.strip(), edbs, edusd, ued["id"])
+                                    )
+                                conn.execute("UPDATE mensualidades SET puesto=? WHERE usuario_id=?", (epst_final, ued["id"]))
+                                conn.execute("UPDATE pagos SET puesto=? WHERE usuario_id=?", (epst_final, ued["id"]))
+                                conn.commit()
+                                conn.close()
+                                recalcular_saldo_usuario(ued["id"])
+                                limpiar_caches()
+                                st.success(f"Puesto {epst_final} actualizado correctamente.")
+                                st.rerun()
 
-                if st.form_submit_button("Actualizar Puesto"):
+            with col_del_u:
+                st.write("**Eliminar Puesto**")
+                st.caption(f"Elimina el puesto **{ued['puesto']}** ({ued['nombre']}) y sus movimientos asociados.")
+                chk_del_u = st.checkbox("Confirmar eliminacion", key=f"chk_del_u_{ued['id']}")
+                if st.button("Eliminar Puesto", disabled=not chk_del_u, use_container_width=True):
                     conn = get_conn()
-                    conn.execute(
-                        "UPDATE usuarios SET nombre=?, tipo_vehiculo=?, cedula=?, telefono=?, email=?, deuda_inicial=?, deuda_inicial_usd=?, clave=? WHERE id=?",
-                        (enom.strip(), etv, eced.strip(), etel.strip(), eem.strip(), edbs, edusd, hash_clave(nclave_u) if nclave_u.strip() else ued.get("clave"), ued["id"])
-                    )
+                    conn.execute("DELETE FROM mensualidades WHERE usuario_id=?", (ued["id"],))
+                    conn.execute("DELETE FROM pagos WHERE usuario_id=?", (ued["id"],))
+                    conn.execute("DELETE FROM usuarios WHERE id=?", (ued["id"],))
                     conn.commit()
                     conn.close()
-                    recalcular_saldo_usuario(ued["id"])
-                    st.success("Puesto actualizado.")
-                    limpiar_caches(); st.rerun()
+                    limpiar_caches()
+                    st.warning(f"Puesto {ued['puesto']} eliminado.")
+                    st.rerun()
 
     elif sec_a == "Facturacion y Deudas":
         tbcv = float(cfg.get("tasa_bcv") or 1.0)
