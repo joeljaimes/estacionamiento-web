@@ -823,7 +823,7 @@ def render_estado_resultado_ui(cfg, key_pref="usr"):
         df_ing_show = ing_f[["fecha_fmt", "periodo_norm", "puesto", "propietario", "metodo", "referencia", "numero_recibo", "monto", "monto_usd"]].copy()
         df_ing_show.columns = ["Fecha", "Periodo", "Puesto", "Usuario", "Metodo", "Referencia", "Recibo", "Monto Bs.", "Monto USD"]
         tot_i = pd.DataFrame([{"Fecha": "", "Periodo": "", "Puesto": "", "Usuario": "TOTAL INGRESOS", "Metodo": "", "Referencia": "", "Recibo": f"{len(ing_f)} movs", "Monto Bs.": t_ing_bs, "Monto USD": t_ing_usd}])
-        st.dataframe(pd.style.apply(lambda r: ["font-weight: bold; background-color: #f0f4f8" if any(k in str(v).upper() for k in ("INGRESOS DEL PERIODO", "EGRESOS DEL PERIODO", "RESULTADO NETO", "TOTAL")) else "" for v in r], axis=1).format({col: "{:,.2f}" for col in pd.select_dtypes(include="number").columns if "Mov" not in col}).concat([df_ing_show, tot_i], ignore_index=True), use_container_width=True, hide_index=True)
+        st.dataframe(pd.concat([df_ing_show, tot_i], ignore_index=True).style.apply(lambda r: ["font-weight: bold; background-color: #f0f4f8" if "TOTAL" in str(r.iloc[0]).upper() else "" for _ in r], axis=1).format({col: "{:,.2f}" for col in ["Monto (Bs.)", "Monto (USD)"] if col in pd.concat([df_ing_show, tot_i], ignore_index=True).columns}), use_container_width=True, hide_index=True)
     else:
         df_ing_show = pd.DataFrame()
         st.info("Sin ingresos en este periodo.")
@@ -833,7 +833,7 @@ def render_estado_resultado_ui(cfg, key_pref="usr"):
         df_egr_show = egr_f[["fecha_fmt", "periodo_norm", "categoria", "descripcion", "proveedor", "metodo_pago", "referencia", "monto", "monto_usd"]].copy()
         df_egr_show.columns = ["Fecha", "Periodo", "Categoria", "Concepto", "Proveedor", "Forma Pago", "Referencia", "Monto Bs.", "Monto USD"]
         tot_e = pd.DataFrame([{"Fecha": "", "Periodo": "", "Categoria": "", "Concepto": "TOTAL EGRESOS", "Proveedor": "", "Forma Pago": "", "Referencia": f"{len(egr_f)} movs", "Monto Bs.": t_egr_bs, "Monto USD": t_egr_usd}])
-        st.dataframe(pd.style.apply(lambda r: ["font-weight: bold; background-color: #f0f4f8" if any(k in str(v).upper() for k in ("INGRESOS DEL PERIODO", "EGRESOS DEL PERIODO", "RESULTADO NETO", "TOTAL")) else "" for v in r], axis=1).format({col: "{:,.2f}" for col in pd.select_dtypes(include="number").columns if "Mov" not in col}).concat([df_egr_show, tot_e], ignore_index=True), use_container_width=True, hide_index=True)
+        st.dataframe(pd.concat([df_egr_show, tot_e], ignore_index=True).style.apply(lambda r: ["font-weight: bold; background-color: #f0f4f8" if "TOTAL" in str(r.iloc[0]).upper() else "" for _ in r], axis=1).format({col: "{:,.2f}" for col in ["Monto (Bs.)", "Monto (USD)"] if col in pd.concat([df_egr_show, tot_e], ignore_index=True).columns}), use_container_width=True, hide_index=True)
     else:
         df_egr_show = pd.DataFrame()
         st.info("Sin egresos en este periodo.")
