@@ -710,6 +710,14 @@ def generar_estado_resultado_pdf(etiqueta_per, t_ing_bs, t_ing_usd, t_egr_bs, t_
         c.showPage()
         y = h - 55
     c.setFont("Helvetica-Bold", 11)
+    c.line(50, y + 6, w - 50, y + 6)
+    y -= 6
+    c.setFont("Helvetica-Bold", 8.5)
+    c.drawString(50, y, f"TOTAL INGRESOS ({len(df_ing)} movs)")
+    c.drawRightString(495, y, f"{float(tot_ing_bs):,.2f}")
+    c.drawRightString(w - 50, y, f"$ {float(tot_ing_usd):,.2f}")
+    y -= 18
+
     c.drawString(50, y, "3. DETALLE DE EGRESOS / GASTOS PAGADOS")
     c.line(50, y - 4, w - 50, y - 4)
     y -= 18
@@ -776,6 +784,52 @@ def generar_estado_resultado_pdf(etiqueta_per, t_ing_bs, t_ing_usd, t_egr_bs, t_
         c.drawString(50, y - 42, f"Emitido el {fch_em} | Sello criptografico de verificacion contable.")
     except Exception:
         pass
+    c.line(50, y + 6, w - 50, y + 6)
+    y -= 6
+    c.setFont("Helvetica-Bold", 8.5)
+    c.drawString(50, y, f"TOTAL EGRESOS ({len(df_egr)} movs)")
+    c.drawRightString(495, y, f"{float(tot_egr_bs):,.2f}")
+    c.drawRightString(w - 50, y, f"$ {float(tot_egr_usd):,.2f}")
+    y -= 20
+
+    if y < 110:
+        c.showPage()
+        y = h - 55
+
+    try:
+        from reportlab.graphics.barcode import qr
+        from reportlab.graphics.shapes import Drawing
+        from reportlab.graphics import renderPDF
+        fch_em = datetime.now().strftime("%d/%m/%Y %H:%M")
+        _nb = float(tot_ing_bs) - float(tot_egr_bs)
+        _nu = float(tot_ing_usd) - float(tot_egr_usd)
+        sello_raw = f"ER|{fch_em}|{float(tot_ing_usd):.2f}|{float(tot_egr_usd):.2f}|{_nu:.2f}"
+        sello_hash = hmac.new(str(cfg.get("admin_pass", "erp")).encode("utf-8"), sello_raw.encode("utf-8"), hashlib.sha256).hexdigest()[:10].upper()
+        qr_texto = (
+            f"RELACION CONTABLE INGRESOS Y EGRESOS\n"
+            f"EMPRESA: {cfg.get('nombre_empresa', '')}\n"
+            f"FECHA: {fch_em}\n"
+            f"INGRESOS: Bs.{float(tot_ing_bs):,.2f} (${float(tot_ing_usd):,.2f})\n"
+            f"EGRESOS: Bs.{float(tot_egr_bs):,.2f} (${float(tot_egr_usd):,.2f})\n"
+            f"RESULTADO NETO: Bs.{_nb:,.2f} (${_nu:,.2f})\n"
+            f"SELLO: {sello_hash}"
+        )
+        qr_widget = qr.QrCodeWidget(qr_texto)
+        b_qr = qr_widget.getBounds()
+        qw, qh = b_qr[2] - b_qr[0], b_qr[3] - b_qr[1]
+        d_qr = Drawing(78, 78, transform=[78.0 / qw, 0, 0, 78.0 / qh, 0, 0])
+        d_qr.add(qr_widget)
+        renderPDF.draw(d_qr, c, w - 130, y - 78)
+        c.setFont("Helvetica-Bold", 7)
+        c.setFillColor(colors.dimgray)
+        c.drawCentredString(w - 91, y - 88, f"Sello Digital: {sello_hash}")
+        c.setFont("Helvetica-Oblique", 8)
+        c.drawString(50, y - 28, f"Emitido el {fch_em} | Sello criptografico de verificacion contable.")
+        c.setFont("Helvetica", 7.5)
+        c.drawString(50, y - 41, "Escanee el codigo QR para verificar la autenticidad y totales de este reporte.")
+    except Exception:
+        pass
+
     c.showPage()
     c.save()
     buf.seek(0)
@@ -823,7 +877,7 @@ def render_estado_resultado_ui(cfg, key_pref="usr"):
         df_ing_show = ing_f[["fecha_fmt", "periodo_norm", "puesto", "propietario", "metodo", "referencia", "numero_recibo", "monto", "monto_usd"]].copy()
         df_ing_show.columns = ["Fecha", "Periodo", "Puesto", "Usuario", "Metodo", "Referencia", "Recibo", "Monto Bs.", "Monto USD"]
         tot_i = pd.DataFrame([{"Fecha": "", "Periodo": "", "Puesto": "", "Usuario": "TOTAL INGRESOS", "Metodo": "", "Referencia": "", "Recibo": f"{len(ing_f)} movs", "Monto Bs.": t_ing_bs, "Monto USD": t_ing_usd}])
-        st.dataframe(pd.concat([df_ing_show, tot_i], ignore_index=True).style.apply(lambda r: ["font-weight: bold; background-color: #f0f4f8" if "TOTAL" in str(r.iloc[0]).upper() else "" for _ in r], axis=1).format({col: "{:,.2f}" for col in ["Monto (Bs.)", "Monto (USD)"] if col in pd.concat([df_ing_show, tot_i], ignore_index=True).columns}), use_container_width=True, hide_index=True)
+        st.dataframe(pd.concat([df_ing_show, tot_i], ignore_index=True).style.apply(lambda r: ["font-weight: bold; background-color: #f0f4f8" if any("TOTAL" in str(v).upper() for v in r) else "" for _ in r], axis=1).format({col: "{:,.2f}" for col in ["Monto Bs.", "Monto USD"] if col in pd.concat([df_ing_show, tot_i], ignore_index=True).columns}), use_container_width=True, hide_index=True)
     else:
         df_ing_show = pd.DataFrame()
         st.info("Sin ingresos en este periodo.")
@@ -833,7 +887,7 @@ def render_estado_resultado_ui(cfg, key_pref="usr"):
         df_egr_show = egr_f[["fecha_fmt", "periodo_norm", "categoria", "descripcion", "proveedor", "metodo_pago", "referencia", "monto", "monto_usd"]].copy()
         df_egr_show.columns = ["Fecha", "Periodo", "Categoria", "Concepto", "Proveedor", "Forma Pago", "Referencia", "Monto Bs.", "Monto USD"]
         tot_e = pd.DataFrame([{"Fecha": "", "Periodo": "", "Categoria": "", "Concepto": "TOTAL EGRESOS", "Proveedor": "", "Forma Pago": "", "Referencia": f"{len(egr_f)} movs", "Monto Bs.": t_egr_bs, "Monto USD": t_egr_usd}])
-        st.dataframe(pd.concat([df_egr_show, tot_e], ignore_index=True).style.apply(lambda r: ["font-weight: bold; background-color: #f0f4f8" if "TOTAL" in str(r.iloc[0]).upper() else "" for _ in r], axis=1).format({col: "{:,.2f}" for col in ["Monto (Bs.)", "Monto (USD)"] if col in pd.concat([df_egr_show, tot_e], ignore_index=True).columns}), use_container_width=True, hide_index=True)
+        st.dataframe(pd.concat([df_egr_show, tot_e], ignore_index=True).style.apply(lambda r: ["font-weight: bold; background-color: #f0f4f8" if any("TOTAL" in str(v).upper() for v in r) else "" for _ in r], axis=1).format({col: "{:,.2f}" for col in ["Monto Bs.", "Monto USD"] if col in pd.concat([df_egr_show, tot_e], ignore_index=True).columns}), use_container_width=True, hide_index=True)
     else:
         df_egr_show = pd.DataFrame()
         st.info("Sin egresos en este periodo.")
