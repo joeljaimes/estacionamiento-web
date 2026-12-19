@@ -750,8 +750,51 @@ def generar_estado_resultado_pdf(etiqueta_per, t_ing_bs, t_ing_usd, t_egr_bs, t_
         from reportlab.graphics.barcode import qr
         from reportlab.graphics.shapes import Drawing
         from reportlab.graphics import renderPDF
-        if y < 115:
-            c.showPage()
+        fch_em = datetime.now().strftime("%d/%m/%Y %H:%M")
+        _q_ib = round(float(t_ing_bs or 0), 2)
+        _q_iu = round(float(t_ing_usd or 0), 2)
+        if _q_ib == 0.0 and ing_df is not None and not ing_df.empty:
+            for _c in ("Monto Bs.", "monto", "monto_bs"):
+                if _c in ing_df.columns:
+                    _q_ib = round(float(pd.to_numeric(ing_df[_c], errors="coerce").fillna(0).sum()), 2)
+                    break
+        if _q_iu == 0.0 and ing_df is not None and not ing_df.empty:
+            for _c in ("Monto USD", "monto_usd", "usd"):
+                if _c in ing_df.columns:
+                    _q_iu = round(float(pd.to_numeric(ing_df[_c], errors="coerce").fillna(0).sum()), 2)
+                    break
+        _q_eb = round(float(_sum_eb), 2)
+        _q_eu = round(float(_sum_eu), 2)
+        _q_nb = round(_q_ib - _q_eb, 2)
+        _q_nu = round(_q_iu - _q_eu, 2)
+        sello_raw = f"ER|{fch_em}|{_q_iu:.2f}|{_q_eu:.2f}|{_q_nu:.2f}"
+        sello_hash = hmac.new(str(cfg.get("admin_pass", "erp")).encode("utf-8"), sello_raw.encode("utf-8"), hashlib.sha256).hexdigest()[:10].upper()
+        qr_texto = (
+            f"RELACION CONTABLE INGRESOS Y EGRESOS\n"
+            f"EMPRESA: {cfg.get('nombre_empresa', '')}\n"
+            f"PERIODO: {etiqueta_per}\n"
+            f"FECHA: {fch_em}\n"
+            f"INGRESOS: Bs. {_q_ib:,.2f} | $ {_q_iu:,.2f}\n"
+            f"EGRESOS: Bs. {_q_eb:,.2f} | $ {_q_eu:,.2f}\n"
+            f"RESULTADO NETO: Bs. {_q_nb:,.2f} | $ {_q_nu:,.2f}\n"
+            f"SELLO: {sello_hash}"
+        )
+        qr_widget = qr.QrCodeWidget(qr_texto)
+        b_qr = qr_widget.getBounds()
+        qw, qh = b_qr[2] - b_qr[0], b_qr[3] - b_qr[1]
+        d_qr = Drawing(78, 78, transform=[78.0 / qw, 0, 0, 78.0 / qh, 0, 0])
+        d_qr.add(qr_widget)
+        renderPDF.draw(d_qr, c, w - 130, y - 78)
+        c.setFont("Helvetica-Bold", 7)
+        c.setFillColor(colors.dimgray)
+        c.drawCentredString(w - 91, y - 88, f"Sello Digital: {sello_hash}")
+        c.setFont("Helvetica-Oblique", 8)
+        c.drawString(50, y - 28, f"Emitido el {fch_em} | Sello criptografico de verificacion contable.")
+        c.setFont("Helvetica", 7.5)
+        c.drawString(50, y - 41, "Escanee el codigo QR para verificar la autenticidad y totales de este reporte.")
+    except Exception:
+        pass
+    c.showPage()
             y = h - 55
         fch_em = datetime.now().strftime("%d/%m/%Y %H:%M")
         t_ing_bs = float(ing_df["Monto (Bs.)"].sum()) if ing_df is not None and not ing_df.empty and "Monto (Bs.)" in ing_df.columns else 0.0
