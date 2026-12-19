@@ -672,10 +672,39 @@ def generar_recibo_pdf(p, u, cfg):
     c.setFont("Helvetica-Bold", 11)
     c.drawString(62, y, f"MONTO PAGADO: Bs. {float(p.get('monto', 0)):,.2f}   |   Equivalente: $ {float(p.get('monto_usd', 0)):,.2f} USD")
 
-    y -= 55
+    y -= 35
+    try:
+        from reportlab.graphics.barcode import qr
+        from reportlab.graphics.shapes import Drawing
+        from reportlab.graphics import renderPDF
+        sello_raw = f"{rec_num}|{u.get('puesto','')}|{p.get('referencia','')}|{float(p.get('monto_usd',0)):.2f}"
+        sello_hash = hmac.new(str(cfg.get("admin_pass","erp")).encode("utf-8"), sello_raw.encode("utf-8"), hashlib.sha256).hexdigest()[:10].upper()
+        qr_texto = (
+            f"RECIBO OFICIAL: {rec_num}\n"
+            f"EMPRESA: {cfg.get('nombre_empresa','')}\n"
+            f"PUESTO: {u.get('puesto','')} - {u.get('nombre','')}\n"
+            f"PERIODO: {fmt_periodo(p.get('periodo',''))}\n"
+            f"REF: {p.get('referencia','')} | MONTO: Bs.{float(p.get('monto',0)):,.2f} ($ {float(p.get('monto_usd',0)):,.2f})\n"
+            f"ESTADO: APROBADO | SELLO: {sello_hash}"
+        )
+        qr_widget = qr.QrCodeWidget(qr_texto)
+        b_qr_dim = qr_widget.getBounds()
+        qw, qh = b_qr_dim[2] - b_qr_dim[0], b_qr_dim[3] - b_qr_dim[1]
+        d_qr = Drawing(85, 85, transform=[85.0 / qw, 0, 0, 85.0 / qh, 0, 0])
+        d_qr.add(qr_widget)
+        renderPDF.draw(d_qr, c, w - 135, y - 65)
+        c.setFont("Helvetica-Bold", 7)
+        c.setFillColor(colors.dimgray)
+        c.drawCentredString(w - 92, y - 75, f"Sello Digital: {sello_hash}")
+    except Exception:
+        pass
+
+    y -= 20
     c.setFont("Helvetica-Oblique", 9)
     c.setFillColor(colors.dimgray)
-    c.drawString(50, y, f"Constancia oficial de pago aprobada. Emitido el {datetime.now().strftime('%Y-%m-%d %H:%M')}")
+    c.drawString(50, y, f"Constancia oficial de pago aprobada. Emitido el {datetime.now().strftime('%d/%m/%Y %H:%M')}")
+    c.setFont("Helvetica", 8)
+    c.drawString(50, y - 14, "Escanee el codigo QR para verificar la autenticidad y datos de este comprobante.")
     c.showPage()
     c.save()
     buf.seek(0)
