@@ -716,7 +716,7 @@ def generar_estado_resultado_pdf(etiqueta_per, t_ing_bs, t_ing_usd, t_egr_bs, t_
     c.drawString(50, y, f"TOTAL INGRESOS ({len(ing_df)} movs)")
     c.drawRightString(495, y, f"{float(t_ing_bs):,.2f}")
     c.drawRightString(w - 50, y, f"$ {float(t_ing_usd):,.2f}")
-    y -= 18
+    y -= 26
 
     c.drawString(50, y, "3. DETALLE DE EGRESOS / GASTOS PAGADOS")
     c.line(50, y - 4, w - 50, y - 4)
@@ -786,10 +786,12 @@ def generar_estado_resultado_pdf(etiqueta_per, t_ing_bs, t_ing_usd, t_egr_bs, t_
         pass
     c.line(50, y + 6, w - 50, y + 6)
     y -= 6
+    _sum_eb = round(float(egr_df["Monto Bs."].sum()), 2) if egr_df is not None and not egr_df.empty and "Monto Bs." in egr_df.columns else abs(float(t_egr_bs or 0))
+    _sum_eu = round(float(egr_df["Monto USD"].sum()), 2) if egr_df is not None and not egr_df.empty and "Monto USD" in egr_df.columns else abs(float(t_egr_usd or 0))
     c.setFont("Helvetica-Bold", 8.5)
     c.drawString(50, y, f"TOTAL EGRESOS ({len(egr_df)} movs)")
-    c.drawRightString(495, y, f"{float(t_egr_bs):,.2f}")
-    c.drawRightString(w - 50, y, f"$ {float(t_egr_usd):,.2f}")
+    c.drawRightString(495, y, f"{_sum_eb:,.2f}")
+    c.drawRightString(w - 50, y, f"$ {_sum_eu:,.2f}")
     y -= 20
 
     if y < 110:
@@ -801,16 +803,16 @@ def generar_estado_resultado_pdf(etiqueta_per, t_ing_bs, t_ing_usd, t_egr_bs, t_
         from reportlab.graphics.shapes import Drawing
         from reportlab.graphics import renderPDF
         fch_em = datetime.now().strftime("%d/%m/%Y %H:%M")
-        _nb = float(t_ing_bs) - float(t_egr_bs)
-        _nu = float(t_ing_usd) - float(t_egr_usd)
-        sello_raw = f"ER|{fch_em}|{float(t_ing_usd):.2f}|{float(t_egr_usd):.2f}|{_nu:.2f}"
+        _nb = float(t_ing_bs) - _sum_eb
+        _nu = float(t_ing_usd) - _sum_eu
+        sello_raw = f"ER|{fch_em}|{float(t_ing_usd):.2f}|{_sum_eu:.2f}|{_nu:.2f}"
         sello_hash = hmac.new(str(cfg.get("admin_pass", "erp")).encode("utf-8"), sello_raw.encode("utf-8"), hashlib.sha256).hexdigest()[:10].upper()
         qr_texto = (
             f"RELACION CONTABLE INGRESOS Y EGRESOS\n"
             f"EMPRESA: {cfg.get('nombre_empresa', '')}\n"
             f"FECHA: {fch_em}\n"
             f"INGRESOS: Bs.{float(t_ing_bs):,.2f} (${float(t_ing_usd):,.2f})\n"
-            f"EGRESOS: Bs.{float(t_egr_bs):,.2f} (${float(t_egr_usd):,.2f})\n"
+            f"EGRESOS: Bs.{_sum_eb:,.2f} (${_sum_eu:,.2f})\n"
             f"RESULTADO NETO: Bs.{_nb:,.2f} (${_nu:,.2f})\n"
             f"SELLO: {sello_hash}"
         )
