@@ -1215,11 +1215,18 @@ elif st.session_state.rol == "usuario":
             d3.metric("Deuda Total (USD)", f"$ {tot_deuda_usd:,.2f}")
             d4.metric("Relacion Tasa Bs./USD", f"Bs. {tasa_rel_tot:,.2f}", f"BCV: Bs. {tasa_bcv_act:,.2f}")
 
-            fc1, fc2, fc3, fc4 = st.columns([2, 1, 1, 1])
-            busq_p = fc1.text_input("Buscar por puesto o usuario", key="usr_busq_deuda").strip().lower()
-            filtro_tv = fc2.selectbox("Tipo de Vehiculo", ["Todos", "Carro", "Moto"], key="usr_tv_deuda")
-            solo_pend = fc3.checkbox("Solo con deuda (> $0)", value=False, key="usr_solo_deuda")
-            ocultar_nom = fc4.checkbox("Ocultar nombres", value=True, key="usr_priv_deuda")
+            if st.session_state.get("dev_auth", False):
+                fc1, fc2, fc3, fc4 = st.columns([2, 1, 1, 1])
+                busq_p = fc1.text_input("Buscar por puesto o usuario", key="usr_busq_deuda").strip().lower()
+                filtro_tv = fc2.selectbox("Tipo de Vehiculo", ["Todos", "Carro", "Moto"], key="usr_tv_deuda")
+                solo_pend = fc3.checkbox("Solo con deuda (> $0)", value=False, key="usr_solo_deuda")
+                ocultar_nom = fc4.checkbox("Ocultar nombres", value=True, key="usr_priv_deuda")
+            else:
+                fc1, fc2, fc3 = st.columns([2, 1, 1])
+                busq_p = fc1.text_input("Buscar por puesto o usuario", key="usr_busq_deuda").strip().lower()
+                filtro_tv = fc2.selectbox("Tipo de Vehiculo", ["Todos", "Carro", "Moto"], key="usr_tv_deuda")
+                solo_pend = fc3.checkbox("Solo con deuda (> $0)", value=False, key="usr_solo_deuda")
+                ocultar_nom = True
 
             filas_deuda = []
             for x in lista_todos:
@@ -1316,8 +1323,12 @@ elif st.session_state.rol == "admin":
 
         st.markdown("#### Estado de Cuenta General y Morosidad")
         if not df_moro.empty:
-            solo_moro = st.checkbox("Mostrar solo puestos con saldo pendiente (> $0)")
-            df_ver = df_moro[df_moro["Saldo USD"] > 0] if solo_moro else df_moro
+            ac1, ac2 = st.columns(2)
+            solo_moro = ac1.checkbox("Mostrar solo puestos con saldo pendiente (> $0)")
+            ocultar_nom_adm = ac2.checkbox("Ocultar nombres", value=False, key="adm_priv_deuda")
+            df_ver = df_moro[df_moro["Saldo USD"] > 0].copy() if solo_moro else df_moro.copy()
+            if ocultar_nom_adm:
+                df_ver["Usuario"] = "Reservado"
             st.dataframe(df_ver, use_container_width=True, hide_index=True)
 
             buf_xl = io.BytesIO()
