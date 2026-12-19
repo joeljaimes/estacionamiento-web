@@ -143,10 +143,20 @@ class TursoConnectionWrapper:
             pass
 
 
+def get_mandante_activo():
+    if not st.session_state.get("dev_auth", False):
+        st.session_state.mandante = "PRD"
+        return "PRD"
+    return st.session_state.get("mandante", "PRD")
+
 @st.cache_resource
-def _raw_turso_conn():
-    url = st.secrets["TURSO_DATABASE_URL"].strip()
-    token = st.secrets["TURSO_AUTH_TOKEN"].strip()
+def _raw_turso_conn(mandante="PRD"):
+    if mandante == "DEV" and "TURSO_DEV_URL" in st.secrets and "TURSO_DEV_TOKEN" in st.secrets:
+        url = st.secrets["TURSO_DEV_URL"].strip()
+        token = st.secrets["TURSO_DEV_TOKEN"].strip()
+    else:
+        url = st.secrets["TURSO_DATABASE_URL"].strip()
+        token = st.secrets["TURSO_AUTH_TOKEN"].strip()
     return libsql.connect(database=url, auth_token=token)
 
 class NoCloseConn(TursoConnectionWrapper):
@@ -154,13 +164,14 @@ class NoCloseConn(TursoConnectionWrapper):
         pass
 
 def get_conn():
+    m = get_mandante_activo()
     try:
-        c = _raw_turso_conn()
+        c = _raw_turso_conn(m)
         c.execute("SELECT 1")
         return NoCloseConn(c)
     except Exception:
         _raw_turso_conn.clear()
-        return NoCloseConn(_raw_turso_conn())
+        return NoCloseConn(_raw_turso_conn(m))
 
 
 def leer_df(sql, conn, params=()):
@@ -195,7 +206,7 @@ def verificar_clave(clave_ingresada, clave_guardada):
     return hmac.compare_digest(ing, grd)
 
 @st.cache_resource
-def init_db():
+def init_db(mandante='PRD'):
     conn = get_conn()
     cur = conn.cursor()
     cur.execute("""
@@ -360,7 +371,7 @@ def init_db():
     return True
 
 @st.cache_data(ttl=60, show_spinner=False)
-def cached_query(sql, params=()):
+def cached_query(sql, params=(), _mandante=None):
     conn = get_conn()
     rows = [dict(r) for r in conn.execute(sql, params).fetchall()]
     conn.close()
@@ -372,7 +383,7 @@ def limpiar_caches():
 
 
 @st.cache_data(ttl=120)
-def get_config():
+def get_config(_mandante=None):
     conn = get_conn()
     r = conn.execute("SELECT * FROM configuracion LIMIT 1").fetchone()
     conn.close()
@@ -533,8 +544,8 @@ def generar_estado_resultado_pdf(etiqueta_per, t_ing_bs, t_ing_usd, t_egr_bs, t_
 
 def render_estado_resultado_ui(cfg, key_pref="usr"):
     st.markdown("#### Relacion Contable de Ingresos y Egresos")
-    df_ing = pd.DataFrame(cached_query("SELECT p.fecha_pago, p.periodo, p.puesto, COALESCE(u.nombre,'') AS propietario, p.metodo, p.referencia, p.numero_recibo, p.monto, p.monto_usd FROM pagos p LEFT JOIN usuarios u ON p.usuario_id=u.id WHERE p.estado='Aprobado' ORDER BY p.id DESC"))
-    df_egr = pd.DataFrame(cached_query("SELECT fecha, periodo, categoria, descripcion, proveedor, metodo_pago, referencia, monto, monto_usd FROM gastos ORDER BY id DESC"))
+    df_ing = pd.DataFrame(cached_query(_mandante=get_mandante_activo(), sql="SELECT p.fecha_pago, p.periodo, p.puesto, COALESCE(u.nombre,'') AS propietario, p.metodo, p.referencia, p.numero_recibo, p.monto, p.monto_usd FROM pagos p LEFT JOIN usuarios u ON p.usuario_id=u.id WHERE p.estado='Aprobado' ORDER BY p.id DESC"))
+    df_egr = pd.DataFrame(cached_query(_mandante=get_mandante_activo(), sql="SELECT fecha, periodo, categoria, descripcion, proveedor, metodo_pago, referencia, monto, monto_usd FROM gastos ORDER BY id DESC"))
     for df_tmp in (df_ing, df_egr):
         if not df_tmp.empty:
             df_tmp["periodo_norm"] = df_tmp["periodo"].apply(fmt_periodo)
@@ -813,8 +824,8 @@ def rechazar_pago(pid, motivo, cfg):
     return True, "Rechazado."
 
 
-init_db()
-cfg = get_config()
+init_db(get_mandante_activo())
+cfg = get_config(_mandante=get_mandante_activo())
 c_prim = cfg.get("color_primario") or "#1E3A8A"
 c_sec = cfg.get("color_secundario") or "#2563EB"
 
@@ -910,9 +921,9 @@ with col_l:
             pass
 with col_t:
     st.markdown(f"""
-    <div class="header-corp">
-        <h1>{cfg.get('nombre_empresa', 'Administradora Estacionamiento C.A.')}</h1>
-        <p>RIF: {cfg.get('rif', '')} | Tasa BCV: <strong>Bs. {float(cfg.get('tasa_bcv') or 1.0):,.2f} / USD</strong> ({cfg.get('fecha_tasa_bcv') or 'Sin actualizar'})</p>
+    <div class="header-corp" style="{ 'background: linear-gradient(90deg, #B45309 0%, #D97706 100%); border-bottom: 3px solid #78350F;' if st.session_state.get('dev_auth') and get_mandante_activo() == 'DEV' else '' }">
+        <h1>{cfg.get('nombre_empresa', 'Administradora Estacionamiento C.A.')} {'[MANDANTE: DEV]' if st.session_state.get('dev_auth') and get_mandante_activo() == 'DEV' else ''}</h1>
+        <p>{f"Mandante: <strong>{get_mandante_activo()}</strong> | " if st.session_state.get('dev_auth') else ""}RIF: {cfg.get('rif', '')} | Tasa BCV: <strong>Bs. {float(cfg.get('tasa_bcv') or 1.0):,.2f} / USD</strong> ({cfg.get('fecha_tasa_bcv') or 'Sin actualizar'})</p>
     </div>
     """, unsafe_allow_html=True)
 
@@ -921,6 +932,25 @@ st.session_state.setdefault("usuario_actual", None)
 
 with st.sidebar:
     st.subheader("Acceso al Sistema")
+    st.session_state.setdefault("dev_auth", False)
+    if str(st.query_params.get("dev", "")).strip() == "1" and not st.session_state.dev_auth:
+        dev_in = st.text_input("Credencial Tecnica", type="password", key="inp_dev_gate")
+        if st.button("Validar Acceso Tecnico", use_container_width=True):
+            dev_sec = str(st.secrets.get("DEV_MASTER_PASS", "")).strip()
+            if dev_sec and hmac.compare_digest(dev_in.strip(), dev_sec):
+                st.session_state.dev_auth = True
+                st.rerun()
+            else:
+                st.error("Credencial invalida.")
+    if st.session_state.dev_auth and "TURSO_DEV_URL" in st.secrets and "TURSO_DEV_TOKEN" in st.secrets:
+        m_act = get_mandante_activo()
+        nuevo_m = st.selectbox("Mandante Activo", ["PRD", "DEV"], index=0 if m_act == "PRD" else 1)
+        if nuevo_m != m_act:
+            st.session_state.mandante = nuevo_m
+            st.session_state.rol = None
+            st.session_state.usuario_actual = None
+            limpiar_caches()
+            st.rerun()
     if st.session_state.rol is None:
         es_ruta_admin = "gerencia" in st.query_params or str(st.query_params.get("modo", "")).strip().lower() == "gerencia"
         if not es_ruta_admin:
@@ -955,6 +985,8 @@ with st.sidebar:
         if st.button("Cerrar Sesion", use_container_width=True):
             st.session_state.rol = None
             st.session_state.usuario_actual = None
+            st.session_state.dev_auth = False
+            st.session_state.mandante = "PRD"
             limpiar_caches(); st.rerun()
 
 if st.session_state.rol is None:
@@ -1086,8 +1118,8 @@ elif st.session_state.rol == "admin":
     sec_a = st.sidebar.radio("Modulos Administracion", ["Resumen y Reportes","Tasa BCV","Tarifas Carros y Motos","Puestos y Usuarios","Facturacion y Deudas","Validacion de Pagos","Gastos y Egresos","Estado de Resultado","Conciliacion Bancaria","Configuracion"])
 
     if sec_a == "Resumen y Reportes":
-        res_u_list = cached_query("SELECT puesto, COALESCE(tipo_vehiculo,'Carro') AS tv, nombre, cedula, telefono, email, deuda_inicial_usd, saldo, saldo_usd FROM usuarios WHERE activo=1 ORDER BY saldo_usd DESC, puesto ASC")
-        pp = cached_query("SELECT COUNT(*) AS c FROM pagos WHERE estado='Pendiente'")[0]["c"]
+        res_u_list = cached_query(_mandante=get_mandante_activo(), sql="SELECT puesto, COALESCE(tipo_vehiculo,'Carro') AS tv, nombre, cedula, telefono, email, deuda_inicial_usd, saldo, saldo_usd FROM usuarios WHERE activo=1 ORDER BY saldo_usd DESC, puesto ASC")
+        pp = cached_query(_mandante=get_mandante_activo(), sql="SELECT COUNT(*) AS c FROM pagos WHERE estado='Pendiente'")[0]["c"]
         cnt_u = len(res_u_list)
         cc = sum(1 for x in res_u_list if x["tv"] == "Carro")
         cm = sum(1 for x in res_u_list if x["tv"] == "Moto")
@@ -1373,7 +1405,7 @@ elif st.session_state.rol == "admin":
         bq = fc1.text_input("Buscar puesto, nombre o cedula").strip().lower()
         ft = fc2.selectbox("Filtrar Vehiculo", ["Todos", "Carro", "Moto"])
 
-        ulista = cached_query("SELECT * FROM usuarios ORDER BY puesto ASC")
+        ulista = cached_query(_mandante=get_mandante_activo(), sql="SELECT * FROM usuarios ORDER BY puesto ASC")
 
         if ulista:
             for u in ulista:
@@ -1511,8 +1543,8 @@ elif st.session_state.rol == "admin":
                     st.success(f"Facturado {per_f}: {cc} Carros, {cm} Motos ({om} omitidos por duplicado).")
         st.divider()
         st.subheader("Gestion Manual de Deudas (Crear / Editar / Eliminar)")
-        u_act = cached_query("SELECT id, puesto, nombre, COALESCE(tipo_vehiculo,'Carro') AS tv FROM usuarios WHERE activo=1 ORDER BY puesto")
-        deudas_list = cached_query("SELECT * FROM mensualidades ORDER BY id DESC LIMIT 250")
+        u_act = cached_query(_mandante=get_mandante_activo(), sql="SELECT id, puesto, nombre, COALESCE(tipo_vehiculo,'Carro') AS tv FROM usuarios WHERE activo=1 ORDER BY puesto")
+        deudas_list = cached_query(_mandante=get_mandante_activo(), sql="SELECT * FROM mensualidades ORDER BY id DESC LIMIT 250")
         with st.expander("1. Crear Deuda Manual Individual"):
             if u_act:
                 ops_u = {f"{u['puesto']} ({u.get('tv','Carro')}) - {u['nombre']}": u for u in u_act}
@@ -1617,7 +1649,7 @@ elif st.session_state.rol == "admin":
     elif sec_a == "Gastos y Egresos":
         st.subheader("Control y Totalizacion de Gastos por Periodo")
         tbcv = float(cfg.get("tasa_bcv") or 1.0)
-        gastos_db = cached_query("SELECT * FROM gastos ORDER BY id DESC")
+        gastos_db = cached_query(_mandante=get_mandante_activo(), sql="SELECT * FROM gastos ORDER BY id DESC")
         per_f_g = st.text_input("Filtrar Gastos por Periodo (MM/AAAA)", value=datetime.now().strftime("%m/%Y")).strip()
         g_filt = [g for g in gastos_db if not per_f_g or fmt_periodo(per_f_g) == fmt_periodo(g["periodo"])]
         c1, c2 = st.columns(2)
@@ -1842,8 +1874,38 @@ elif st.session_state.rol == "admin":
 
         cp_mail = st.text_input("Correo para prueba")
         if st.button("Probar Correo"):
-            ok, msg = enviar_correo(cp_mail, "Prueba ERP Estacionamiento", "Prueba exitosa.", get_config())
+            ok, msg = enviar_correo(cp_mail, "Prueba ERP Estacionamiento", "Prueba exitosa.", get_config(_mandante=get_mandante_activo()))
             if ok:
                 st.success(msg)
             else:
                 st.error(msg)
+
+        if st.session_state.get("dev_auth", False):
+            m_obj = get_mandante_activo()
+            st.divider()
+            with st.expander(f"Consola Tecnica - Reinicio de Mandante ({m_obj})"):
+                st.warning(f"Mandante activo: **{m_obj}**. Esta operacion elimina los registros transaccionales de {m_obj}.")
+                modo_reset = st.radio("Alcance:", ["Conservar Puestos/Propietarios y Configuracion (Saldos en 0)", "Limpieza Completa (Borrar tambien puestos/propietarios)"])
+                chk_reset = st.checkbox(f"Confirmo reiniciar mandante {m_obj}", key="chk_reset_prod")
+                if st.button(f"Reiniciar Mandante {m_obj}", type="primary", disabled=not chk_reset):
+                    conn = get_conn()
+                    cur = conn.cursor()
+                    for tb in ("pagos", "mensualidades", "gastos"):
+                        cur.execute(f"DELETE FROM {tb}")
+                    try:
+                        cur.execute("DELETE FROM sqlite_sequence WHERE name IN ('pagos','mensualidades','gastos')")
+                    except Exception:
+                        pass
+                    if modo_reset.startswith("Limpieza Completa"):
+                        cur.execute("DELETE FROM usuarios")
+                        try:
+                            cur.execute("DELETE FROM sqlite_sequence WHERE name='usuarios'")
+                        except Exception:
+                            pass
+                    else:
+                        cur.execute("UPDATE usuarios SET deuda_inicial=0, deuda_inicial_usd=0, saldo=0, saldo_usd=0")
+                    conn.commit()
+                    conn.close()
+                    limpiar_caches()
+                    st.success(f"Mandante {m_obj} reiniciado.")
+                    st.rerun()
