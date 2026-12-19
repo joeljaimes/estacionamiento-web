@@ -779,7 +779,6 @@ def generar_estado_resultado_pdf(etiqueta_per, t_ing_bs, t_ing_usd, t_egr_bs, t_
         renderPDF.draw(d_qr, c, w - 128, y - 88)
         c.setFont("Helvetica-Bold", 7)
         c.setFillColor(colors.dimgray)
-        c.drawCentredString(w - 90, y - 98, f"Sello Digital: {sello_hash}")
         c.setFont("Helvetica-Oblique", 7.5)
         c.drawString(50, y - 42, f"Emitido el {fch_em} | Sello criptografico de verificacion contable.")
     except Exception:
@@ -837,9 +836,7 @@ def generar_estado_resultado_pdf(etiqueta_per, t_ing_bs, t_ing_usd, t_egr_bs, t_
         renderPDF.draw(d_qr, c, w - 130, y - 78)
         c.setFont("Helvetica-Bold", 7)
         c.setFillColor(colors.dimgray)
-        c.drawCentredString(w - 91, y - 88, f"Sello Digital: {sello_hash}")
         c.setFont("Helvetica-Oblique", 8)
-        c.drawString(50, y - 28, f"Emitido el {fch_em} | Sello criptografico de verificacion contable.")
         c.setFont("Helvetica", 7.5)
         c.drawString(50, y - 41, "Escanee el codigo QR para verificar la autenticidad y totales de este reporte.")
     except Exception:
