@@ -794,8 +794,9 @@ def generar_estado_resultado_pdf(etiqueta_per, t_ing_bs, t_ing_usd, t_egr_bs, t_
         c.drawString(50, y - 41, "Escanee el codigo QR para verificar la autenticidad y totales de este reporte.")
     except Exception:
         pass
-    c.showPage()
-            y = h - 55
+    if y < 110:
+        c.showPage()
+        y = h - 55
         fch_em = datetime.now().strftime("%d/%m/%Y %H:%M")
         t_ing_bs = float(ing_df["Monto (Bs.)"].sum()) if ing_df is not None and not ing_df.empty and "Monto (Bs.)" in ing_df.columns else 0.0
         t_ing_usd = float(ing_df["Monto (USD)"].sum()) if ing_df is not None and not ing_df.empty and "Monto (USD)" in ing_df.columns else 0.0
