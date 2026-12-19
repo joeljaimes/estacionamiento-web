@@ -1209,6 +1209,7 @@ elif st.session_state.rol == "usuario":
         limpiar_caches(); st.rerun()
     usr = dict(u_row)
 
+    sec_u = st.sidebar.radio("Menu Usuario", ["Estado de Cuenta", "Reportar Pago", "Pagos y Recibos", "Relacion de Deudas (Todos los Puestos)", "Estado de Resultado", "Mis Datos"])
     if sec_u != "Relacion de Deudas (Todos los Puestos)":
         st.subheader(f"Bienvenido, {usr['nombre']} — Puesto {usr['puesto']} ({usr.get('tipo_vehiculo') or 'Carro'})")
         c1, c2, c3, c4 = st.columns(4)
@@ -1217,7 +1218,6 @@ elif st.session_state.rol == "usuario":
         c3.metric("Saldo Pendiente (Bs.)", f"Bs. {float(usr.get('saldo', 0)):,.2f}")
         c4.metric("Saldo Pendiente (USD)", f"$ {float(usr.get('saldo_usd', 0)):,.2f}")
     
-    sec_u = st.sidebar.radio("Menu Usuario", ["Estado de Cuenta", "Reportar Pago", "Pagos y Recibos", "Relacion de Deudas (Todos los Puestos)", "Estado de Resultado", "Mis Datos"])
 
     if sec_u == "Estado de Cuenta":
         conn = get_conn()
