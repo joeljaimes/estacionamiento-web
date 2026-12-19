@@ -738,6 +738,44 @@ def generar_estado_resultado_pdf(etiqueta_per, t_ing_bs, t_ing_usd, t_egr_bs, t_
     c.setFont("Helvetica-Oblique", 8)
     c.setFillColor(colors.dimgray)
     c.drawString(50, 38, f"Generado el {datetime.now().strftime('%d/%m/%Y %H:%M')} | Tasa BCV: Bs. {float(cfg.get('tasa_bcv') or 1.0):,.2f}")
+    try:
+        from reportlab.graphics.barcode import qr
+        from reportlab.graphics.shapes import Drawing
+        from reportlab.graphics import renderPDF
+        if y < 115:
+            c.showPage()
+            y = h - 55
+        fch_em = datetime.now().strftime("%d/%m/%Y %H:%M")
+        t_ing_bs = float(df_ing["Monto (Bs.)"].sum()) if df_ing is not None and not df_ing.empty and "Monto (Bs.)" in df_ing.columns else 0.0
+        t_ing_usd = float(df_ing["Monto (USD)"].sum()) if df_ing is not None and not df_ing.empty and "Monto (USD)" in df_ing.columns else 0.0
+        t_egr_bs = float(df_egr["Monto (Bs.)"].sum()) if df_egr is not None and not df_egr.empty and "Monto (Bs.)" in df_egr.columns else 0.0
+        t_egr_usd = float(df_egr["Monto (USD)"].sum()) if df_egr is not None and not df_egr.empty and "Monto (USD)" in df_egr.columns else 0.0
+        neto_bs = t_ing_bs - t_egr_bs
+        neto_usd = t_ing_usd - t_egr_usd
+        sello_raw = f"ER|{fch_em}|{t_ing_usd:.2f}|{t_egr_usd:.2f}|{neto_usd:.2f}"
+        sello_hash = hmac.new(str(cfg.get("admin_pass", "erp")).encode("utf-8"), sello_raw.encode("utf-8"), hashlib.sha256).hexdigest()[:10].upper()
+        qr_texto = (
+            f"ESTADO DE RESULTADO\n"
+            f"EMPRESA: {cfg.get('nombre_empresa', '')}\n"
+            f"FECHA: {fch_em}\n"
+            f"INGRESOS: Bs.{t_ing_bs:,.2f} (${t_ing_usd:,.2f})\n"
+            f"EGRESOS: Bs.{t_egr_bs:,.2f} (${t_egr_usd:,.2f})\n"
+            f"NETO: Bs.{neto_bs:,.2f} (${neto_usd:,.2f})\n"
+            f"SELLO: {sello_hash}"
+        )
+        qr_widget = qr.QrCodeWidget(qr_texto)
+        b_qr = qr_widget.getBounds()
+        qw, qh = b_qr[2] - b_qr[0], b_qr[3] - b_qr[1]
+        d_qr = Drawing(76, 76, transform=[76.0 / qw, 0, 0, 76.0 / qh, 0, 0])
+        d_qr.add(qr_widget)
+        renderPDF.draw(d_qr, c, w - 128, y - 88)
+        c.setFont("Helvetica-Bold", 7)
+        c.setFillColor(colors.dimgray)
+        c.drawCentredString(w - 90, y - 98, f"Sello Digital: {sello_hash}")
+        c.setFont("Helvetica-Oblique", 7.5)
+        c.drawString(50, y - 42, f"Emitido el {fch_em} | Sello criptografico de verificacion contable.")
+    except Exception:
+        pass
     c.showPage()
     c.save()
     buf.seek(0)
@@ -778,14 +816,14 @@ def render_estado_resultado_ui(cfg, key_pref="usr"):
     r2.metric("Total Egresos", f"$ {t_egr_usd:,.2f}", f"Bs. {t_egr_bs:,.2f}")
     r3.metric("Resultado Neto", f"$ {res_usd:,.2f}", f"Bs. {res_bs:,.2f}")
     df_er = pd.DataFrame([{"Partida": "(+) INGRESOS DEL PERIODO", "Movs": len(ing_f), "Total Bs.": t_ing_bs, "Total USD": t_ing_usd}, {"Partida": "(-) EGRESOS DEL PERIODO", "Movs": len(egr_f), "Total Bs.": -t_egr_bs, "Total USD": -t_egr_usd}, {"Partida": "(=) RESULTADO NETO", "Movs": len(ing_f)+len(egr_f), "Total Bs.": res_bs, "Total USD": res_usd}])
-    st.dataframe(df_er, use_container_width=True, hide_index=True)
+    st.dataframe(df_er.style.apply(lambda r: ["font-weight: bold; background-color: #f0f4f8" if any(k in str(v).upper() for k in ("INGRESOS DEL PERIODO", "EGRESOS DEL PERIODO", "RESULTADO NETO", "TOTAL")) else "" for v in r], axis=1).format({col: "{:,.2f}" for col in df_er.select_dtypes(include="number").columns if "Mov" not in col}), use_container_width=True, hide_index=True)
     st.subheader(f"Detalle de Ingresos — Total: Bs. {t_ing_bs:,.2f} ($ {t_ing_usd:,.2f})")
     if not ing_f.empty:
         ing_f["fecha_fmt"] = ing_f["fecha_pago"].apply(fmt_fecha)
         df_ing_show = ing_f[["fecha_fmt", "periodo_norm", "puesto", "propietario", "metodo", "referencia", "numero_recibo", "monto", "monto_usd"]].copy()
         df_ing_show.columns = ["Fecha", "Periodo", "Puesto", "Usuario", "Metodo", "Referencia", "Recibo", "Monto Bs.", "Monto USD"]
         tot_i = pd.DataFrame([{"Fecha": "", "Periodo": "", "Puesto": "", "Usuario": "TOTAL INGRESOS", "Metodo": "", "Referencia": "", "Recibo": f"{len(ing_f)} movs", "Monto Bs.": t_ing_bs, "Monto USD": t_ing_usd}])
-        st.dataframe(pd.concat([df_ing_show, tot_i], ignore_index=True), use_container_width=True, hide_index=True)
+        st.dataframe(pd.style.apply(lambda r: ["font-weight: bold; background-color: #f0f4f8" if any(k in str(v).upper() for k in ("INGRESOS DEL PERIODO", "EGRESOS DEL PERIODO", "RESULTADO NETO", "TOTAL")) else "" for v in r], axis=1).format({col: "{:,.2f}" for col in pd.select_dtypes(include="number").columns if "Mov" not in col}).concat([df_ing_show, tot_i], ignore_index=True), use_container_width=True, hide_index=True)
     else:
         df_ing_show = pd.DataFrame()
         st.info("Sin ingresos en este periodo.")
@@ -795,7 +833,7 @@ def render_estado_resultado_ui(cfg, key_pref="usr"):
         df_egr_show = egr_f[["fecha_fmt", "periodo_norm", "categoria", "descripcion", "proveedor", "metodo_pago", "referencia", "monto", "monto_usd"]].copy()
         df_egr_show.columns = ["Fecha", "Periodo", "Categoria", "Concepto", "Proveedor", "Forma Pago", "Referencia", "Monto Bs.", "Monto USD"]
         tot_e = pd.DataFrame([{"Fecha": "", "Periodo": "", "Categoria": "", "Concepto": "TOTAL EGRESOS", "Proveedor": "", "Forma Pago": "", "Referencia": f"{len(egr_f)} movs", "Monto Bs.": t_egr_bs, "Monto USD": t_egr_usd}])
-        st.dataframe(pd.concat([df_egr_show, tot_e], ignore_index=True), use_container_width=True, hide_index=True)
+        st.dataframe(pd.style.apply(lambda r: ["font-weight: bold; background-color: #f0f4f8" if any(k in str(v).upper() for k in ("INGRESOS DEL PERIODO", "EGRESOS DEL PERIODO", "RESULTADO NETO", "TOTAL")) else "" for v in r], axis=1).format({col: "{:,.2f}" for col in pd.select_dtypes(include="number").columns if "Mov" not in col}).concat([df_egr_show, tot_e], ignore_index=True), use_container_width=True, hide_index=True)
     else:
         df_egr_show = pd.DataFrame()
         st.info("Sin egresos en este periodo.")
@@ -1210,7 +1248,7 @@ elif st.session_state.rol == "usuario":
     usr = dict(u_row)
 
     sec_u = st.sidebar.radio("Menu Usuario", ["Estado de Cuenta", "Reportar Pago", "Pagos y Recibos", "Relacion de Deudas (Todos los Puestos)", "Estado de Resultado", "Mis Datos"])
-    if sec_u != "Relacion de Deudas (Todos los Puestos)":
+    if sec_u not in ("Relacion de Deudas (Todos los Puestos)", "Estado de Resultado"):
         st.subheader(f"Bienvenido, {usr['nombre']} — Puesto {usr['puesto']} ({usr.get('tipo_vehiculo') or 'Carro'})")
         c1, c2, c3, c4 = st.columns(4)
         c1.metric("Deuda Inicial (Bs.)", f"Bs. {float(usr.get('deuda_inicial', 0)):,.2f}")
