@@ -321,6 +321,9 @@ def init_db():
     if not cur.execute("SELECT id FROM configuracion LIMIT 1").fetchone():
         cur.execute("INSERT INTO configuracion (id) VALUES (1)")
     cur.execute("UPDATE usuarios SET tipo_vehiculo = 'Carro' WHERE tipo_vehiculo IS NULL OR tipo_vehiculo = ''")
+    for _tp in ("mensualidades", "pagos", "gastos"):
+        for _fp in cur.execute(f"SELECT id, periodo FROM {_tp} WHERE periodo LIKE '____-__'").fetchall():
+            cur.execute(f"UPDATE {_tp} SET periodo = ? WHERE id = ?", (fmt_periodo(_fp["periodo"]), _fp["id"]))
     cfg_p = cur.execute("SELECT id, admin_pass FROM configuracion LIMIT 1").fetchone()
     if cfg_p and cfg_p["admin_pass"] and not str(cfg_p["admin_pass"]).startswith("pbkdf2$"):
         cur.execute("UPDATE configuracion SET admin_pass = ? WHERE id = ?", (hash_clave(cfg_p["admin_pass"]), cfg_p["id"]))
@@ -1422,7 +1425,7 @@ elif st.session_state.rol == "admin":
         st.caption(f"Tasa BCV activa: Bs. {tbcv:,.2f} / USD")
         with st.form("f_fac"):
             c1, c2 = st.columns(2)
-            per_f = c1.text_input("Periodo (YYYY-MM)", value=datetime.now().strftime("%Y-%m")).strip()
+            per_f = fmt_periodo(c1.text_input("Periodo (MM/AAAA)", value=datetime.now().strftime("%m/%Y")).strip())
             mon_f = c2.selectbox("Moneda Base", ["USD", "BS"])
             c3, c4 = st.columns(2)
             t_c_def = float(cfg.get("tarifa_carro_usd") or 10.0)
@@ -1705,12 +1708,12 @@ elif st.session_state.rol == "admin":
                     return digits if len(digits) >= 4 else "".join(ch for ch in raw if ch.isalnum())
 
                 movs_banco = []
-                for _, row in dfb.iterrows():
+                for _i_row, row in dfb.iterrows():
                     r_str = _norm_ref(row.get(cref, ""))
                     m_val = _parse_bs(row.get(cmto, 0))
                     f_val = str(row.get(cfch, "")).strip() if cfch != "(Ninguna)" else ""
                     if len(r_str) >= 4 and m_val > 0:
-                        movs_banco.append({"ref": r_str, "monto": round(m_val, 2), "fecha": f_val})
+                        movs_banco.append({"idx": _i_row, "ref": r_str, "monto": round(m_val, 2), "fecha": f_val})
 
                 conn = get_conn()
                 pends = [dict(r) for r in conn.execute("SELECT p.*, u.nombre AS nu, u.email AS eu, COALESCE(u.tipo_vehiculo,'Carro') AS tv FROM pagos p LEFT JOIN usuarios u ON p.usuario_id=u.id WHERE p.estado='Pendiente' ORDER BY p.id ASC").fetchall()]
@@ -1722,14 +1725,26 @@ elif st.session_state.rol == "admin":
                     st.warning("No se detectaron abonos positivos con referencia valida. Verifique las columnas.")
                 else:
                     filas_match = []
+                    usados_bco = set()
                     for p in pends:
                         rp = _norm_ref(p.get("referencia", ""))
                         mp = round(float(p.get("monto") or 0), 2)
-                        cands = [mb for mb in movs_banco if len(rp) >= 4 and (rp == mb["ref"] or rp.endswith(mb["ref"]) or mb["ref"].endswith(rp) or (len(rp) >= 5 and rp in mb["ref"]) or (len(mb["ref"]) >= 5 and mb["ref"] in rp))]
+                        cands = [
+                            mb for mb in movs_banco
+                            if mb["idx"] not in usados_bco and len(rp) >= 4 and (
+                                rp == mb["ref"] or (
+                                    len(rp) >= 6 and len(mb["ref"]) >= 6 and (
+                                        rp.endswith(mb["ref"]) or mb["ref"].endswith(rp) or rp in mb["ref"] or mb["ref"] in rp
+                                    )
+                                )
+                            )
+                        ]
                         if cands:
                             mejor = min(cands, key=lambda x: abs(x["monto"] - mp))
                             dif = round(mejor["monto"] - mp, 2)
                             exacto = abs(dif) <= tol_bs
+                            if exacto:
+                                usados_bco.add(mejor["idx"])
                             filas_match.append({"Aprobar": exacto, "ID": p["id"], "Resultado Match": "Exacto (Ref + Monto)" if exacto else "Ref coincide / Dif. Monto", "Puesto": f"{p['puesto']} ({p['tv']})", "Propietario": p.get("nu") or "", "Periodo": p["periodo"], "Ref. Reportada": str(p["referencia"]), "Ref. Banco": mejor["ref"], "Fecha Banco": mejor["fecha"], "Reportado Bs.": mp, "Banco Bs.": mejor["monto"], "Diferencia Bs.": dif, "USD": round(float(p.get("monto_usd") or 0), 2)})
                         else:
                             filas_match.append({"Aprobar": False, "ID": p["id"], "Resultado Match": "Sin coincidencia en extracto", "Puesto": f"{p['puesto']} ({p['tv']})", "Propietario": p.get("nu") or "", "Periodo": p["periodo"], "Ref. Reportada": str(p["referencia"]), "Ref. Banco": "-", "Fecha Banco": "-", "Reportado Bs.": mp, "Banco Bs.": 0.0, "Diferencia Bs.": -mp, "USD": round(float(p.get("monto_usd") or 0), 2)})
