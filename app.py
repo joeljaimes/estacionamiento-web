@@ -444,6 +444,9 @@ def generar_relacion_deudas_pdf(df_deudas, tot_puestos, tot_carros, tot_motos, t
     buf = io.BytesIO()
     c = canvas.Canvas(buf, pagesize=letter)
     w, h = letter
+    tasa_bcv = float(cfg.get("tasa_bcv") or 1.0)
+    tasa_rel = round(tot_bs / tot_usd, 2) if tot_usd > 0 else tasa_bcv
+
     try:
         c.setFillColor(colors.HexColor(cfg.get("color_primario") or "#1E3A8A"))
     except Exception:
@@ -460,21 +463,28 @@ def generar_relacion_deudas_pdf(df_deudas, tot_puestos, tot_carros, tot_motos, t
     c.drawRightString(w - 55, h - 84, f"Fecha: {datetime.now().strftime('%d/%m/%Y %H:%M')}")
 
     c.setFillColor(colors.black)
-    y = h - 130
-    c.setFont("Helvetica-Bold", 10)
+    y = h - 126
+    c.setFont("Helvetica-Bold", 9.5)
     c.drawString(50, y, f"Puestos: {tot_puestos} ({tot_carros} Carros / {tot_motos} Motos)")
     c.drawRightString(w - 50, y, f"Deuda Total: Bs. {tot_bs:,.2f}  |  $ {tot_usd:,.2f} USD")
+    y -= 14
+    c.setFont("Helvetica", 8.5)
+    c.setFillColor(colors.dimgray)
+    c.drawString(50, y, f"Tasa BCV Vigente: Bs. {tasa_bcv:,.2f} / USD")
+    c.drawRightString(w - 50, y, f"Relacion Total Bs./USD: Bs. {tasa_rel:,.2f} / USD")
+    c.setFillColor(colors.black)
     c.line(50, y - 6, w - 50, y - 6)
-    y -= 22
+    y -= 20
 
     def _dibujar_cabecera(pos_y):
         c.setFont("Helvetica-Bold", 8)
         c.drawString(50, pos_y, "Puesto")
-        c.drawString(95, pos_y, "Vehic.")
-        c.drawString(138, pos_y, "Usuario")
-        c.drawRightString(325, pos_y, "Meses")
-        c.drawRightString(395, pos_y, "Deuda Ini USD")
-        c.drawRightString(485, pos_y, "Saldo Bs.")
+        c.drawString(92, pos_y, "Vehic.")
+        c.drawString(132, pos_y, "Usuario")
+        c.drawRightString(295, pos_y, "Meses")
+        c.drawRightString(362, pos_y, "Deuda Ini $")
+        c.drawRightString(425, pos_y, "Tasa Bs.")
+        c.drawRightString(502, pos_y, "Saldo Bs.")
         c.drawRightString(w - 50, pos_y, "Saldo USD")
         c.line(50, pos_y - 4, w - 50, pos_y - 4)
         return pos_y - 15
@@ -487,17 +497,18 @@ def generar_relacion_deudas_pdf(df_deudas, tot_puestos, tot_carros, tot_motos, t
             y = _dibujar_cabecera(h - 50)
             c.setFont("Helvetica", 8)
         c.drawString(50, y, str(r.get("Puesto", ""))[:8])
-        c.drawString(95, y, str(r.get("Vehiculo", ""))[:8])
-        c.drawString(138, y, str(r.get("Usuario", ""))[:26])
-        c.drawRightString(325, y, str(r.get("Meses Vencidos", 0)))
-        c.drawRightString(395, y, f"$ {float(r.get('Deuda Inicial (USD)', 0)):,.2f}")
-        c.drawRightString(485, y, f"{float(r.get('Saldo Pendiente (Bs.)', 0)):,.2f}")
+        c.drawString(92, y, str(r.get("Vehiculo", ""))[:8])
+        c.drawString(132, y, str(r.get("Usuario", ""))[:22])
+        c.drawRightString(295, y, str(r.get("Meses Vencidos", 0)))
+        c.drawRightString(362, y, f"$ {float(r.get('Deuda Inicial (USD)', 0)):,.2f}")
+        c.drawRightString(425, y, f"{float(r.get('Tasa BCV (Bs.)', tasa_bcv)):,.2f}")
+        c.drawRightString(502, y, f"{float(r.get('Saldo Pendiente (Bs.)', 0)):,.2f}")
         c.drawRightString(w - 50, y, f"$ {float(r.get('Saldo Pendiente (USD)', 0)):,.2f}")
         y -= 13
 
     c.setFont("Helvetica-Oblique", 8)
     c.setFillColor(colors.dimgray)
-    c.drawString(50, 35, f"Emitido el {datetime.now().strftime('%d/%m/%Y %H:%M')} | Tasa BCV: Bs. {float(cfg.get('tasa_bcv') or 1.0):,.2f}")
+    c.drawString(50, 35, f"Emitido el {datetime.now().strftime('%d/%m/%Y %H:%M')} | Tasa BCV: Bs. {tasa_bcv:,.2f} | Relacion Total Bs./USD: Bs. {tasa_rel:,.2f}")
     c.showPage()
     c.save()
     buf.seek(0)
@@ -1164,6 +1175,7 @@ elif st.session_state.rol == "usuario":
 
     elif sec_u == "Relacion de Deudas (Todos los Puestos)":
         st.markdown("#### Relacion General de Deudas — Todos los Puestos (Carros y Motos)")
+        tasa_bcv_act = float(cfg.get("tasa_bcv") or 1.0)
         lista_todos = cached_query(
             _mandante=get_mandante_activo(),
             sql="""
@@ -1195,11 +1207,13 @@ elif st.session_state.rol == "usuario":
             tot_motos = sum(1 for x in lista_todos if x["tv"] == "Moto")
             tot_deuda_bs = sum(float(x["saldo"] or 0) for x in lista_todos)
             tot_deuda_usd = sum(float(x["saldo_usd"] or 0) for x in lista_todos)
+            tasa_rel_tot = round(tot_deuda_bs / tot_deuda_usd, 2) if tot_deuda_usd > 0 else tasa_bcv_act
 
-            d1, d2, d3 = st.columns(3)
+            d1, d2, d3, d4 = st.columns(4)
             d1.metric("Puestos Activos", f"{tot_puestos} ({tot_carros} Carros / {tot_motos} Motos)")
             d2.metric("Deuda Total (Bs.)", f"Bs. {tot_deuda_bs:,.2f}")
             d3.metric("Deuda Total (USD)", f"$ {tot_deuda_usd:,.2f}")
+            d4.metric("Relacion Tasa Bs./USD", f"Bs. {tasa_rel_tot:,.2f}", f"BCV: Bs. {tasa_bcv_act:,.2f}")
 
             fc1, fc2, fc3, fc4 = st.columns([2, 1, 1, 1])
             busq_p = fc1.text_input("Buscar por puesto o usuario", key="usr_busq_deuda").strip().lower()
@@ -1216,15 +1230,19 @@ elif st.session_state.rol == "usuario":
                 nom_mostrar = x["nombre"] if (not ocultar_nom or x["id"] == usr["id"]) else "Reservado"
                 if busq_p and busq_p not in str(x["puesto"]).lower() and busq_p not in str(nom_mostrar).lower():
                     continue
+                s_bs_item = round(float(x["saldo"] or 0), 2)
+                s_usd_item = round(float(x["saldo_usd"] or 0), 2)
+                tasa_item = round(s_bs_item / s_usd_item, 2) if s_usd_item > 0 else tasa_bcv_act
                 filas_deuda.append({
                     "Puesto": x["puesto"],
                     "Vehiculo": x["tv"],
                     "Usuario": nom_mostrar,
                     "Meses Vencidos": int(x.get("meses_pend") or 0),
                     "Deuda Inicial (USD)": round(float(x["deuda_inicial_usd"] or 0), 2),
-                    "Saldo Pendiente (Bs.)": round(float(x["saldo"] or 0), 2),
-                    "Saldo Pendiente (USD)": round(float(x["saldo_usd"] or 0), 2),
-                    "Estatus": "Solvente" if float(x["saldo_usd"] or 0) <= 0 else "Pendiente"
+                    "Tasa BCV (Bs.)": tasa_item,
+                    "Saldo Pendiente (Bs.)": s_bs_item,
+                    "Saldo Pendiente (USD)": s_usd_item,
+                    "Estatus": "Solvente" if s_usd_item <= 0 else "Pendiente"
                 })
 
             df_todos = pd.DataFrame(filas_deuda)
