@@ -786,8 +786,21 @@ def generar_estado_resultado_pdf(etiqueta_per, t_ing_bs, t_ing_usd, t_egr_bs, t_
         pass
     c.line(50, y + 6, w - 50, y + 6)
     y -= 6
-    _sum_eb = round(float(egr_df["Monto Bs."].sum()), 2) if egr_df is not None and not egr_df.empty and "Monto Bs." in egr_df.columns else abs(float(t_egr_bs or 0))
-    _sum_eu = round(float(egr_df["Monto USD"].sum()), 2) if egr_df is not None and not egr_df.empty and "Monto USD" in egr_df.columns else abs(float(t_egr_usd or 0))
+    _sum_eb = 0.0
+    _sum_eu = 0.0
+    if egr_df is not None and not egr_df.empty:
+        for _cb in ("Monto Bs.", "monto", "monto_bs"):
+            if _cb in egr_df.columns:
+                _sum_eb = round(float(pd.to_numeric(egr_df[_cb], errors="coerce").fillna(0).sum()), 2)
+                break
+        for _cu in ("Monto USD", "monto_usd", "usd"):
+            if _cu in egr_df.columns:
+                _sum_eu = round(float(pd.to_numeric(egr_df[_cu], errors="coerce").fillna(0).sum()), 2)
+                break
+    if _sum_eb == 0.0 and t_egr_bs:
+        _sum_eb = round(abs(_sum_eb), 2)
+    if _sum_eu == 0.0 and t_egr_usd:
+        _sum_eu = round(abs(_sum_eu), 2)
     c.setFont("Helvetica-Bold", 8.5)
     c.drawString(50, y, f"TOTAL EGRESOS ({len(egr_df)} movs)")
     c.drawRightString(495, y, f"{_sum_eb:,.2f}")
