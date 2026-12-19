@@ -902,8 +902,6 @@ def generar_estado_resultado_pdf(etiqueta_per, t_ing_bs, t_ing_usd, t_egr_bs, t_
         c.drawString(50, y - 41, "Escanee el codigo QR para verificar la autenticidad y totales de este reporte.")
     except Exception:
         pass
-    c.showPage()
-        y = h - 55
 
     c.showPage()
     c.save()
