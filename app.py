@@ -547,7 +547,6 @@ def generar_relacion_deudas_pdf(df_deudas, tot_puestos, tot_carros, tot_motos, t
     w, h = letter
     tasa_bcv = float(cfg.get("tasa_bcv") or 1.0)
     tasa_rel = round(tot_bs / tot_usd, 2) if tot_usd > 0 else tasa_bcv
-
     try:
         c.setFillColor(colors.HexColor(cfg.get("color_primario") or "#1E3A8A"))
     except Exception:
@@ -562,7 +561,6 @@ def generar_relacion_deudas_pdf(df_deudas, tot_puestos, tot_carros, tot_motos, t
     c.drawRightString(w - 55, h - 68, "RELACION GENERAL DE DEUDAS")
     c.setFont("Helvetica", 9)
     c.drawRightString(w - 55, h - 84, f"Fecha: {datetime.now().strftime('%d/%m/%Y %H:%M')}")
-
     c.setFillColor(colors.black)
     y = h - 126
     c.setFont("Helvetica-Bold", 9.5)
@@ -576,26 +574,24 @@ def generar_relacion_deudas_pdf(df_deudas, tot_puestos, tot_carros, tot_motos, t
     c.setFillColor(colors.black)
     c.line(50, y - 6, w - 50, y - 6)
     y -= 20
-
-    def _dibujar_cabecera(pos_y):
+    def _cab_u(py):
         c.setFont("Helvetica-Bold", 8)
-        c.drawString(50, pos_y, "Puesto")
-        c.drawString(92, pos_y, "Vehic.")
-        c.drawString(132, pos_y, "Usuario")
-        c.drawRightString(295, pos_y, "Meses")
-        c.drawRightString(362, pos_y, "Deuda Ini $")
-        c.drawRightString(425, pos_y, "Tasa Bs.")
-        c.drawRightString(502, pos_y, "Saldo Bs.")
-        c.drawRightString(w - 50, pos_y, "Saldo USD")
-        c.line(50, pos_y - 4, w - 50, pos_y - 4)
-        return pos_y - 15
-
-    y = _dibujar_cabecera(y)
+        c.drawString(50, py, "Puesto")
+        c.drawString(92, py, "Vehic.")
+        c.drawString(132, py, "Usuario")
+        c.drawRightString(295, py, "Meses")
+        c.drawRightString(362, py, "Deuda Ini $")
+        c.drawRightString(425, py, "Tasa Bs.")
+        c.drawRightString(502, py, "Saldo Bs.")
+        c.drawRightString(w - 50, py, "Saldo USD")
+        c.line(50, py - 4, w - 50, py - 4)
+        return py - 15
+    y = _cab_u(y)
     c.setFont("Helvetica", 8)
     for _, r in df_deudas.iterrows():
-        if y < 55:
+        if y < 65:
             c.showPage()
-            y = _dibujar_cabecera(h - 50)
+            y = _cab_u(h - 50)
             c.setFont("Helvetica", 8)
         c.drawString(50, y, str(r.get("Puesto", ""))[:8])
         c.drawString(92, y, str(r.get("Vehiculo", ""))[:8])
@@ -606,10 +602,40 @@ def generar_relacion_deudas_pdf(df_deudas, tot_puestos, tot_carros, tot_motos, t
         c.drawRightString(502, y, f"{float(r.get('Saldo Pendiente (Bs.)', 0)):,.2f}")
         c.drawRightString(w - 50, y, f"$ {float(r.get('Saldo Pendiente (USD)', 0)):,.2f}")
         y -= 13
-
-    c.setFont("Helvetica-Oblique", 8)
-    c.setFillColor(colors.dimgray)
-    c.drawString(50, 35, f"Emitido el {datetime.now().strftime('%d/%m/%Y %H:%M')} | Tasa BCV: Bs. {tasa_bcv:,.2f} | Relacion Total Bs./USD: Bs. {tasa_rel:,.2f}")
+    if y < 120:
+        c.showPage()
+        y = h - 55
+    c.line(50, y + 4, w - 50, y + 4)
+    y -= 10
+    c.setFont("Helvetica-Bold", 8.5)
+    c.drawString(50, y, f"TOTAL GENERAL ({tot_puestos} puestos)")
+    c.drawRightString(502, y, f"{tot_bs:,.2f}")
+    c.drawRightString(w - 50, y, f"$ {tot_usd:,.2f}")
+    try:
+        from reportlab.graphics.barcode import qr
+        from reportlab.graphics.shapes import Drawing
+        from reportlab.graphics import renderPDF
+        fch_em = datetime.now().strftime("%d/%m/%Y %H:%M")
+        sello_raw = f"DEU|{fch_em}|{tot_puestos}|{tot_bs:.2f}|{tot_usd:.2f}"
+        sello_hash = hmac.new(str(cfg.get("admin_pass", "erp")).encode("utf-8"), sello_raw.encode("utf-8"), hashlib.sha256).hexdigest()[:10].upper()
+        qr_texto = f"RELACION GENERAL DE DEUDAS\nEMPRESA: {cfg.get('nombre_empresa', '')}\nFECHA: {fch_em}\nPUESTOS: {tot_puestos} ({tot_carros}C/{tot_motos}M)\nTOTAL BS: {tot_bs:,.2f} | USD: {tot_usd:,.2f}\nTASA BCV: {tasa_bcv:,.2f} | SELLO: {sello_hash}"
+        qr_widget = qr.QrCodeWidget(qr_texto)
+        b_qr = qr_widget.getBounds()
+        qw, qh = b_qr[2] - b_qr[0], b_qr[3] - b_qr[1]
+        d_qr = Drawing(78, 78, transform=[78.0 / qw, 0, 0, 78.0 / qh, 0, 0])
+        d_qr.add(qr_widget)
+        renderPDF.draw(d_qr, c, w - 130, y - 92)
+        c.setFont("Helvetica-Bold", 7)
+        c.setFillColor(colors.dimgray)
+        c.drawCentredString(w - 91, y - 102, f"Sello Digital: {sello_hash}")
+        c.setFont("Helvetica-Oblique", 8)
+        c.drawString(50, y - 35, f"Emitido el {fch_em} | Tasa BCV: Bs. {tasa_bcv:,.2f} | Relacion Total Bs./USD: Bs. {tasa_rel:,.2f}")
+        c.setFont("Helvetica", 7.5)
+        c.drawString(50, y - 48, "Escanee el codigo QR para verificar la autenticidad y totales de este reporte.")
+    except Exception:
+        c.setFont("Helvetica-Oblique", 8)
+        c.setFillColor(colors.dimgray)
+        c.drawString(50, 35, f"Emitido el {datetime.now().strftime('%d/%m/%Y %H:%M')} | Tasa BCV: Bs. {tasa_bcv:,.2f}")
     c.showPage()
     c.save()
     buf.seek(0)
@@ -1183,13 +1209,14 @@ elif st.session_state.rol == "usuario":
         limpiar_caches(); st.rerun()
     usr = dict(u_row)
 
-    st.subheader(f"Bienvenido, {usr['nombre']} — Puesto {usr['puesto']} ({usr.get('tipo_vehiculo') or 'Carro'})")
-    c1, c2, c3, c4 = st.columns(4)
-    c1.metric("Deuda Inicial (Bs.)", f"Bs. {float(usr.get('deuda_inicial', 0)):,.2f}")
-    c2.metric("Deuda Inicial (USD)", f"$ {float(usr.get('deuda_inicial_usd', 0)):,.2f}")
-    c3.metric("Saldo Pendiente (Bs.)", f"Bs. {float(usr.get('saldo', 0)):,.2f}")
-    c4.metric("Saldo Pendiente (USD)", f"$ {float(usr.get('saldo_usd', 0)):,.2f}")
-
+    if sec_u != "Relacion de Deudas (Todos los Puestos)":
+        st.subheader(f"Bienvenido, {usr['nombre']} — Puesto {usr['puesto']} ({usr.get('tipo_vehiculo') or 'Carro'})")
+        c1, c2, c3, c4 = st.columns(4)
+        c1.metric("Deuda Inicial (Bs.)", f"Bs. {float(usr.get('deuda_inicial', 0)):,.2f}")
+        c2.metric("Deuda Inicial (USD)", f"$ {float(usr.get('deuda_inicial_usd', 0)):,.2f}")
+        c3.metric("Saldo Pendiente (Bs.)", f"Bs. {float(usr.get('saldo', 0)):,.2f}")
+        c4.metric("Saldo Pendiente (USD)", f"$ {float(usr.get('saldo_usd', 0)):,.2f}")
+    
     sec_u = st.sidebar.radio("Menu Usuario", ["Estado de Cuenta", "Reportar Pago", "Pagos y Recibos", "Relacion de Deudas (Todos los Puestos)", "Estado de Resultado", "Mis Datos"])
 
     if sec_u == "Estado de Cuenta":
@@ -1355,7 +1382,13 @@ elif st.session_state.rol == "usuario":
 
             df_todos = pd.DataFrame(filas_deuda)
             if not df_todos.empty:
-                st.dataframe(df_todos, use_container_width=True, hide_index=True)
+                sum_bs_usr = round(float(df_todos["Saldo Pendiente (Bs.)"].sum()), 2)
+                sum_usd_usr = round(float(df_todos["Saldo Pendiente (USD)"].sum()), 2)
+                tasa_tot_usr = round(sum_bs_usr / sum_usd_usr, 2) if sum_usd_usr > 0 else tasa_bcv_act
+                fila_tot_usr = pd.DataFrame([{"Puesto": "TOTAL", "Vehiculo": f"{len(df_todos)} puestos", "Usuario": "TOTAL GENERAL", "Meses Vencidos": int(df_todos["Meses Vencidos"].sum()), "Deuda Inicial (USD)": round(float(df_todos["Deuda Inicial (USD)"].sum()), 2), "Tasa BCV (Bs.)": tasa_tot_usr, "Saldo Pendiente (Bs.)": sum_bs_usr, "Saldo Pendiente (USD)": sum_usd_usr, "Estatus": ""}])
+                df_todos_tot = pd.concat([df_todos, fila_tot_usr], ignore_index=True)
+                styler_usr = df_todos_tot.style.apply(lambda r: ["font-weight: bold; background-color: #f0f4f8" if r["Puesto"] == "TOTAL" else "" for _ in r], axis=1).format({"Deuda Inicial (USD)": "{:,.2f}", "Tasa BCV (Bs.)": "{:,.2f}", "Saldo Pendiente (Bs.)": "{:,.2f}", "Saldo Pendiente (USD)": "{:,.2f}"})
+                st.dataframe(styler_usr, use_container_width=True, hide_index=True)
                 dl_d1, dl_d2 = st.columns(2)
                 pdf_deudas_bytes = generar_relacion_deudas_pdf(
                     df_todos,
@@ -1375,7 +1408,7 @@ elif st.session_state.rol == "usuario":
                 )
                 buf_deudas = io.BytesIO()
                 with pd.ExcelWriter(buf_deudas, engine="openpyxl") as writer:
-                    df_todos.to_excel(writer, index=False, sheet_name="Relacion_Deudas")
+                    df_todos_tot.to_excel(writer, index=False, sheet_name="Relacion_Deudas")
                 dl_d2.download_button(
                     "Descargar Relacion de Deudas (Excel)",
                     buf_deudas.getvalue(),
