@@ -713,9 +713,9 @@ def generar_estado_resultado_pdf(etiqueta_per, t_ing_bs, t_ing_usd, t_egr_bs, t_
     c.line(50, y + 6, w - 50, y + 6)
     y -= 6
     c.setFont("Helvetica-Bold", 8.5)
-    c.drawString(50, y, f"TOTAL INGRESOS ({len(df_ing)} movs)")
-    c.drawRightString(495, y, f"{float(tot_ing_bs):,.2f}")
-    c.drawRightString(w - 50, y, f"$ {float(tot_ing_usd):,.2f}")
+    c.drawString(50, y, f"TOTAL INGRESOS ({len(ing_df)} movs)")
+    c.drawRightString(495, y, f"{float(t_ing_bs):,.2f}")
+    c.drawRightString(w - 50, y, f"$ {float(t_ing_usd):,.2f}")
     y -= 18
 
     c.drawString(50, y, "3. DETALLE DE EGRESOS / GASTOS PAGADOS")
@@ -754,10 +754,10 @@ def generar_estado_resultado_pdf(etiqueta_per, t_ing_bs, t_ing_usd, t_egr_bs, t_
             c.showPage()
             y = h - 55
         fch_em = datetime.now().strftime("%d/%m/%Y %H:%M")
-        t_ing_bs = float(df_ing["Monto (Bs.)"].sum()) if df_ing is not None and not df_ing.empty and "Monto (Bs.)" in df_ing.columns else 0.0
-        t_ing_usd = float(df_ing["Monto (USD)"].sum()) if df_ing is not None and not df_ing.empty and "Monto (USD)" in df_ing.columns else 0.0
-        t_egr_bs = float(df_egr["Monto (Bs.)"].sum()) if df_egr is not None and not df_egr.empty and "Monto (Bs.)" in df_egr.columns else 0.0
-        t_egr_usd = float(df_egr["Monto (USD)"].sum()) if df_egr is not None and not df_egr.empty and "Monto (USD)" in df_egr.columns else 0.0
+        t_ing_bs = float(ing_df["Monto (Bs.)"].sum()) if ing_df is not None and not ing_df.empty and "Monto (Bs.)" in ing_df.columns else 0.0
+        t_ing_usd = float(ing_df["Monto (USD)"].sum()) if ing_df is not None and not ing_df.empty and "Monto (USD)" in ing_df.columns else 0.0
+        t_egr_bs = float(egr_df["Monto (Bs.)"].sum()) if egr_df is not None and not egr_df.empty and "Monto (Bs.)" in egr_df.columns else 0.0
+        t_egr_usd = float(egr_df["Monto (USD)"].sum()) if egr_df is not None and not egr_df.empty and "Monto (USD)" in egr_df.columns else 0.0
         neto_bs = t_ing_bs - t_egr_bs
         neto_usd = t_ing_usd - t_egr_usd
         sello_raw = f"ER|{fch_em}|{t_ing_usd:.2f}|{t_egr_usd:.2f}|{neto_usd:.2f}"
@@ -787,9 +787,9 @@ def generar_estado_resultado_pdf(etiqueta_per, t_ing_bs, t_ing_usd, t_egr_bs, t_
     c.line(50, y + 6, w - 50, y + 6)
     y -= 6
     c.setFont("Helvetica-Bold", 8.5)
-    c.drawString(50, y, f"TOTAL EGRESOS ({len(df_egr)} movs)")
-    c.drawRightString(495, y, f"{float(tot_egr_bs):,.2f}")
-    c.drawRightString(w - 50, y, f"$ {float(tot_egr_usd):,.2f}")
+    c.drawString(50, y, f"TOTAL EGRESOS ({len(egr_df)} movs)")
+    c.drawRightString(495, y, f"{float(t_egr_bs):,.2f}")
+    c.drawRightString(w - 50, y, f"$ {float(t_egr_usd):,.2f}")
     y -= 20
 
     if y < 110:
@@ -801,16 +801,16 @@ def generar_estado_resultado_pdf(etiqueta_per, t_ing_bs, t_ing_usd, t_egr_bs, t_
         from reportlab.graphics.shapes import Drawing
         from reportlab.graphics import renderPDF
         fch_em = datetime.now().strftime("%d/%m/%Y %H:%M")
-        _nb = float(tot_ing_bs) - float(tot_egr_bs)
-        _nu = float(tot_ing_usd) - float(tot_egr_usd)
-        sello_raw = f"ER|{fch_em}|{float(tot_ing_usd):.2f}|{float(tot_egr_usd):.2f}|{_nu:.2f}"
+        _nb = float(t_ing_bs) - float(t_egr_bs)
+        _nu = float(t_ing_usd) - float(t_egr_usd)
+        sello_raw = f"ER|{fch_em}|{float(t_ing_usd):.2f}|{float(t_egr_usd):.2f}|{_nu:.2f}"
         sello_hash = hmac.new(str(cfg.get("admin_pass", "erp")).encode("utf-8"), sello_raw.encode("utf-8"), hashlib.sha256).hexdigest()[:10].upper()
         qr_texto = (
             f"RELACION CONTABLE INGRESOS Y EGRESOS\n"
             f"EMPRESA: {cfg.get('nombre_empresa', '')}\n"
             f"FECHA: {fch_em}\n"
-            f"INGRESOS: Bs.{float(tot_ing_bs):,.2f} (${float(tot_ing_usd):,.2f})\n"
-            f"EGRESOS: Bs.{float(tot_egr_bs):,.2f} (${float(tot_egr_usd):,.2f})\n"
+            f"INGRESOS: Bs.{float(t_ing_bs):,.2f} (${float(t_ing_usd):,.2f})\n"
+            f"EGRESOS: Bs.{float(t_egr_bs):,.2f} (${float(t_egr_usd):,.2f})\n"
             f"RESULTADO NETO: Bs.{_nb:,.2f} (${_nu:,.2f})\n"
             f"SELLO: {sello_hash}"
         )
