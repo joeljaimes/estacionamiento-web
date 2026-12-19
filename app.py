@@ -810,38 +810,6 @@ def generar_estado_resultado_pdf(etiqueta_per, t_ing_bs, t_ing_usd, t_egr_bs, t_
         c.showPage()
         y = h - 55
 
-    try:
-        from reportlab.graphics.barcode import qr
-        from reportlab.graphics.shapes import Drawing
-        from reportlab.graphics import renderPDF
-        fch_em = datetime.now().strftime("%d/%m/%Y %H:%M")
-        _nb = float(t_ing_bs) - _sum_eb
-        _nu = float(t_ing_usd) - _sum_eu
-        sello_raw = f"ER|{fch_em}|{float(t_ing_usd):.2f}|{_sum_eu:.2f}|{_nu:.2f}"
-        sello_hash = hmac.new(str(cfg.get("admin_pass", "erp")).encode("utf-8"), sello_raw.encode("utf-8"), hashlib.sha256).hexdigest()[:10].upper()
-        qr_texto = (
-            f"RELACION CONTABLE INGRESOS Y EGRESOS\n"
-            f"EMPRESA: {cfg.get('nombre_empresa', '')}\n"
-            f"FECHA: {fch_em}\n"
-            f"INGRESOS: Bs.{float(t_ing_bs):,.2f} (${float(t_ing_usd):,.2f})\n"
-            f"EGRESOS: Bs.{_sum_eb:,.2f} (${_sum_eu:,.2f})\n"
-            f"RESULTADO NETO: Bs.{_nb:,.2f} (${_nu:,.2f})\n"
-            f"SELLO: {sello_hash}"
-        )
-        qr_widget = qr.QrCodeWidget(qr_texto)
-        b_qr = qr_widget.getBounds()
-        qw, qh = b_qr[2] - b_qr[0], b_qr[3] - b_qr[1]
-        d_qr = Drawing(78, 78, transform=[78.0 / qw, 0, 0, 78.0 / qh, 0, 0])
-        d_qr.add(qr_widget)
-        renderPDF.draw(d_qr, c, w - 130, y - 78)
-        c.setFont("Helvetica-Bold", 7)
-        c.setFillColor(colors.dimgray)
-        c.setFont("Helvetica-Oblique", 8)
-        c.setFont("Helvetica", 7.5)
-        c.drawString(50, y - 41, "Escanee el codigo QR para verificar la autenticidad y totales de este reporte.")
-    except Exception:
-        pass
-
     c.showPage()
     c.save()
     buf.seek(0)
