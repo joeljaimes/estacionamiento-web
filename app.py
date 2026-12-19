@@ -440,6 +440,69 @@ def recalcular_saldo_usuario(uid):
     conn.close()
 
 
+def generar_relacion_deudas_pdf(df_deudas, tot_puestos, tot_carros, tot_motos, tot_bs, tot_usd, cfg):
+    buf = io.BytesIO()
+    c = canvas.Canvas(buf, pagesize=letter)
+    w, h = letter
+    try:
+        c.setFillColor(colors.HexColor(cfg.get("color_primario") or "#1E3A8A"))
+    except Exception:
+        c.setFillColor(colors.darkblue)
+    c.rect(40, h - 105, w - 80, 65, fill=1, stroke=0)
+    c.setFillColor(colors.white)
+    c.setFont("Helvetica-Bold", 14)
+    c.drawString(55, h - 65, str(cfg.get("nombre_empresa", "Administradora Estacionamiento C.A.")))
+    c.setFont("Helvetica", 9)
+    c.drawString(55, h - 81, f"RIF: {cfg.get('rif', '')} | {cfg.get('direccion', '')}")
+    c.setFont("Helvetica-Bold", 11)
+    c.drawRightString(w - 55, h - 68, "RELACION GENERAL DE DEUDAS")
+    c.setFont("Helvetica", 9)
+    c.drawRightString(w - 55, h - 84, f"Fecha: {datetime.now().strftime('%d/%m/%Y %H:%M')}")
+
+    c.setFillColor(colors.black)
+    y = h - 130
+    c.setFont("Helvetica-Bold", 10)
+    c.drawString(50, y, f"Puestos: {tot_puestos} ({tot_carros} Carros / {tot_motos} Motos)")
+    c.drawRightString(w - 50, y, f"Deuda Total: Bs. {tot_bs:,.2f}  |  $ {tot_usd:,.2f} USD")
+    c.line(50, y - 6, w - 50, y - 6)
+    y -= 22
+
+    def _dibujar_cabecera(pos_y):
+        c.setFont("Helvetica-Bold", 8)
+        c.drawString(50, pos_y, "Puesto")
+        c.drawString(95, pos_y, "Vehic.")
+        c.drawString(138, pos_y, "Usuario")
+        c.drawRightString(325, pos_y, "Meses")
+        c.drawRightString(395, pos_y, "Deuda Ini USD")
+        c.drawRightString(485, pos_y, "Saldo Bs.")
+        c.drawRightString(w - 50, pos_y, "Saldo USD")
+        c.line(50, pos_y - 4, w - 50, pos_y - 4)
+        return pos_y - 15
+
+    y = _dibujar_cabecera(y)
+    c.setFont("Helvetica", 8)
+    for _, r in df_deudas.iterrows():
+        if y < 55:
+            c.showPage()
+            y = _dibujar_cabecera(h - 50)
+            c.setFont("Helvetica", 8)
+        c.drawString(50, y, str(r.get("Puesto", ""))[:8])
+        c.drawString(95, y, str(r.get("Vehiculo", ""))[:8])
+        c.drawString(138, y, str(r.get("Usuario", ""))[:26])
+        c.drawRightString(325, y, str(r.get("Meses Vencidos", 0)))
+        c.drawRightString(395, y, f"$ {float(r.get('Deuda Inicial (USD)', 0)):,.2f}")
+        c.drawRightString(485, y, f"{float(r.get('Saldo Pendiente (Bs.)', 0)):,.2f}")
+        c.drawRightString(w - 50, y, f"$ {float(r.get('Saldo Pendiente (USD)', 0)):,.2f}")
+        y -= 13
+
+    c.setFont("Helvetica-Oblique", 8)
+    c.setFillColor(colors.dimgray)
+    c.drawString(50, 35, f"Emitido el {datetime.now().strftime('%d/%m/%Y %H:%M')} | Tasa BCV: Bs. {float(cfg.get('tasa_bcv') or 1.0):,.2f}")
+    c.showPage()
+    c.save()
+    buf.seek(0)
+    return buf.getvalue()
+
 def generar_estado_resultado_pdf(etiqueta_per, t_ing_bs, t_ing_usd, t_egr_bs, t_egr_usd, ing_df, egr_df, cfg):
     buf = io.BytesIO()
     c = canvas.Canvas(buf, pagesize=letter)
@@ -1142,7 +1205,7 @@ elif st.session_state.rol == "usuario":
             busq_p = fc1.text_input("Buscar por puesto o usuario", key="usr_busq_deuda").strip().lower()
             filtro_tv = fc2.selectbox("Tipo de Vehiculo", ["Todos", "Carro", "Moto"], key="usr_tv_deuda")
             solo_pend = fc3.checkbox("Solo con deuda (> $0)", value=False, key="usr_solo_deuda")
-            ocultar_nom = fc4.checkbox("Ocultar nombres", value=False, key="usr_priv_deuda")
+            ocultar_nom = fc4.checkbox("Ocultar nombres", value=True, key="usr_priv_deuda")
 
             filas_deuda = []
             for x in lista_todos:
@@ -1167,11 +1230,28 @@ elif st.session_state.rol == "usuario":
             df_todos = pd.DataFrame(filas_deuda)
             if not df_todos.empty:
                 st.dataframe(df_todos, use_container_width=True, hide_index=True)
+                dl_d1, dl_d2 = st.columns(2)
+                pdf_deudas_bytes = generar_relacion_deudas_pdf(
+                    df_todos,
+                    len(df_todos),
+                    int((df_todos["Vehiculo"] == "Carro").sum()),
+                    int((df_todos["Vehiculo"] == "Moto").sum()),
+                    round(float(df_todos["Saldo Pendiente (Bs.)"].sum()), 2),
+                    round(float(df_todos["Saldo Pendiente (USD)"].sum()), 2),
+                    cfg
+                )
+                dl_d1.download_button(
+                    "Descargar Relacion de Deudas (PDF)",
+                    pdf_deudas_bytes,
+                    f"Relacion_Deudas_Puestos_{datetime.now().strftime('%Y%m%d')}.pdf",
+                    "application/pdf",
+                    key="dl_usr_deudas_pdf"
+                )
                 buf_deudas = io.BytesIO()
                 with pd.ExcelWriter(buf_deudas, engine="openpyxl") as writer:
                     df_todos.to_excel(writer, index=False, sheet_name="Relacion_Deudas")
-                st.download_button(
-                    "Descargar Relacion de Deudas (.xlsx)",
+                dl_d2.download_button(
+                    "Descargar Relacion de Deudas (Excel)",
                     buf_deudas.getvalue(),
                     f"Relacion_Deudas_Puestos_{datetime.now().strftime('%Y%m%d')}.xlsx",
                     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
