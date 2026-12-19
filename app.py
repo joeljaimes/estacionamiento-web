@@ -440,6 +440,107 @@ def recalcular_saldo_usuario(uid):
     conn.close()
 
 
+def generar_cobranza_admin_pdf(df_ver, tot_puestos, tot_carros, tot_motos, tot_ini_usd, tot_bs, tot_usd, cfg):
+    buf = io.BytesIO()
+    c = canvas.Canvas(buf, pagesize=letter)
+    w, h = letter
+    tasa_bcv = float(cfg.get("tasa_bcv") or 1.0)
+    tasa_rel = round(tot_bs / tot_usd, 2) if tot_usd > 0 else tasa_bcv
+    try:
+        c.setFillColor(colors.HexColor(cfg.get("color_primario") or "#1E3A8A"))
+    except Exception:
+        c.setFillColor(colors.darkblue)
+    c.rect(40, h - 105, w - 80, 65, fill=1, stroke=0)
+    c.setFillColor(colors.white)
+    c.setFont("Helvetica-Bold", 14)
+    c.drawString(55, h - 65, str(cfg.get("nombre_empresa", "Administradora Estacionamiento C.A.")))
+    c.setFont("Helvetica", 9)
+    c.drawString(55, h - 81, f"RIF: {cfg.get('rif', '')} | {cfg.get('direccion', '')}")
+    c.setFont("Helvetica-Bold", 11)
+    c.drawRightString(w - 55, h - 68, "ESTADO DE CUENTA GENERAL Y MOROSIDAD")
+    c.setFont("Helvetica", 9)
+    c.drawRightString(w - 55, h - 84, f"Fecha: {datetime.now().strftime('%d/%m/%Y %H:%M')}")
+    c.setFillColor(colors.black)
+    y = h - 126
+    c.setFont("Helvetica-Bold", 9.5)
+    c.drawString(50, y, f"Puestos: {tot_puestos} ({tot_carros} Carros / {tot_motos} Motos)")
+    c.drawRightString(w - 50, y, f"Por Cobrar: Bs. {tot_bs:,.2f}  |  $ {tot_usd:,.2f} USD")
+    y -= 14
+    c.setFont("Helvetica", 8.5)
+    c.setFillColor(colors.dimgray)
+    c.drawString(50, y, f"Tasa BCV Vigente: Bs. {tasa_bcv:,.2f} / USD")
+    c.drawRightString(w - 50, y, f"Relacion Total Bs./USD: Bs. {tasa_rel:,.2f} / USD")
+    c.setFillColor(colors.black)
+    c.line(50, y - 6, w - 50, y - 6)
+    y -= 20
+    def _cab(py):
+        c.setFont("Helvetica-Bold", 8)
+        c.drawString(50, py, "Puesto")
+        c.drawString(90, py, "Vehic.")
+        c.drawString(128, py, "Usuario")
+        c.drawString(245, py, "Cedula")
+        c.drawString(305, py, "Telefono")
+        c.drawRightString(415, py, "Deuda Ini $")
+        c.drawRightString(495, py, "Saldo Bs.")
+        c.drawRightString(w - 50, py, "Saldo USD")
+        c.line(50, py - 4, w - 50, py - 4)
+        return py - 15
+    y = _cab(y)
+    c.setFont("Helvetica", 8)
+    for _, r in df_ver.iterrows():
+        if y < 65:
+            c.showPage()
+            y = _cab(h - 50)
+            c.setFont("Helvetica", 8)
+        c.drawString(50, y, str(r.get("Puesto", ""))[:8])
+        c.drawString(90, y, str(r.get("Vehiculo", ""))[:8])
+        c.drawString(128, y, str(r.get("Usuario", ""))[:20])
+        c.drawString(245, y, str(r.get("Cedula", ""))[:12])
+        c.drawString(305, y, str(r.get("Telefono", ""))[:14])
+        c.drawRightString(415, y, f"$ {float(r.get('Deuda Ini USD', 0)):,.2f}")
+        c.drawRightString(495, y, f"{float(r.get('Saldo Bs.', 0)):,.2f}")
+        c.drawRightString(w - 50, y, f"$ {float(r.get('Saldo USD', 0)):,.2f}")
+        y -= 13
+    if y < 120:
+        c.showPage()
+        y = h - 55
+    c.line(50, y + 4, w - 50, y + 4)
+    y -= 10
+    c.setFont("Helvetica-Bold", 8.5)
+    c.drawString(50, y, f"TOTAL GENERAL ({tot_puestos} puestos)")
+    c.drawRightString(415, y, f"$ {tot_ini_usd:,.2f}")
+    c.drawRightString(495, y, f"{tot_bs:,.2f}")
+    c.drawRightString(w - 50, y, f"$ {tot_usd:,.2f}")
+    try:
+        from reportlab.graphics.barcode import qr
+        from reportlab.graphics.shapes import Drawing
+        from reportlab.graphics import renderPDF
+        fch_em = datetime.now().strftime("%d/%m/%Y %H:%M")
+        sello_raw = f"COB|{fch_em}|{tot_puestos}|{tot_bs:.2f}|{tot_usd:.2f}"
+        sello_hash = hmac.new(str(cfg.get("admin_pass", "erp")).encode("utf-8"), sello_raw.encode("utf-8"), hashlib.sha256).hexdigest()[:10].upper()
+        qr_texto = f"REPORTE OFICIAL COBRANZA\nEMPRESA: {cfg.get('nombre_empresa', '')}\nFECHA: {fch_em}\nPUESTOS: {tot_puestos} ({tot_carros}C/{tot_motos}M)\nTOTAL BS: {tot_bs:,.2f} | USD: {tot_usd:,.2f}\nTASA BCV: {tasa_bcv:,.2f} | SELLO: {sello_hash}"
+        qr_widget = qr.QrCodeWidget(qr_texto)
+        b_qr = qr_widget.getBounds()
+        qw, qh = b_qr[2] - b_qr[0], b_qr[3] - b_qr[1]
+        d_qr = Drawing(78, 78, transform=[78.0 / qw, 0, 0, 78.0 / qh, 0, 0])
+        d_qr.add(qr_widget)
+        renderPDF.draw(d_qr, c, w - 130, y - 92)
+        c.setFont("Helvetica-Bold", 7)
+        c.setFillColor(colors.dimgray)
+        c.drawCentredString(w - 91, y - 102, f"Sello Digital: {sello_hash}")
+        c.setFont("Helvetica-Oblique", 8)
+        c.drawString(50, y - 35, f"Emitido el {fch_em} | Tasa BCV: Bs. {tasa_bcv:,.2f}")
+        c.setFont("Helvetica", 7.5)
+        c.drawString(50, y - 48, "Escanee el codigo QR para verificar la autenticidad y totales de este reporte.")
+    except Exception:
+        c.setFont("Helvetica-Oblique", 8)
+        c.setFillColor(colors.dimgray)
+        c.drawString(50, 35, f"Emitido el {datetime.now().strftime('%d/%m/%Y %H:%M')} | Tasa BCV: Bs. {tasa_bcv:,.2f}")
+    c.showPage()
+    c.save()
+    buf.seek(0)
+    return buf.getvalue()
+
 def generar_relacion_deudas_pdf(df_deudas, tot_puestos, tot_carros, tot_motos, tot_bs, tot_usd, cfg):
     buf = io.BytesIO()
     c = canvas.Canvas(buf, pagesize=letter)
@@ -1329,11 +1430,16 @@ elif st.session_state.rol == "admin":
             df_ver = df_moro[df_moro["Saldo USD"] > 0].copy() if solo_moro else df_moro.copy()
             if ocultar_nom_adm:
                 df_ver["Usuario"] = "Reservado"
-            st.dataframe(df_ver, use_container_width=True, hide_index=True)
+            tot_ini_usd = round(float(df_ver["Deuda Ini USD"].sum()), 2) if not df_ver.empty else 0.0
+            tot_ver_bs = round(float(df_ver["Saldo Bs."].sum()), 2) if not df_ver.empty else 0.0
+            tot_ver_usd = round(float(df_ver["Saldo USD"].sum()), 2) if not df_ver.empty else 0.0
+            fila_tot = pd.DataFrame([{"Puesto": "TOTAL", "Vehiculo": f"{len(df_ver)} puestos", "Usuario": "TOTAL GENERAL", "Cedula": "", "Telefono": "", "Correo": "", "Deuda Ini USD": tot_ini_usd, "Saldo Bs.": tot_ver_bs, "Saldo USD": tot_ver_usd}])
+            df_ver_tot = pd.concat([df_ver, fila_tot], ignore_index=True)
+            st.dataframe(df_ver_tot, use_container_width=True, hide_index=True)
 
             buf_xl = io.BytesIO()
             with pd.ExcelWriter(buf_xl, engine="openpyxl") as writer:
-                df_ver.to_excel(writer, index=False, sheet_name="Cobranza")
+                df_ver_tot.to_excel(writer, index=False, sheet_name="Cobranza")
             if st.button("Sincronizar Todos los Saldos con Tasa BCV Actual"):
                 conn = get_conn()
                 all_u = [r["id"] for r in conn.execute("SELECT id FROM usuarios").fetchall()]
@@ -1344,12 +1450,10 @@ elif st.session_state.rol == "admin":
                 st.success("Todos los saldos fueron sincronizados.")
                 st.rerun()
 
-            st.download_button(
-                "Descargar Reporte en Excel (.xlsx)",
-                buf_xl.getvalue(),
-                f"Reporte_Cobranza_{datetime.now().strftime('%Y%m%d')}.xlsx",
-                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-            )
+            dl_a1, dl_a2 = st.columns(2)
+            pdf_adm_bytes = generar_cobranza_admin_pdf(df_ver, len(df_ver), int((df_ver["Vehiculo"] == "Carro").sum()) if not df_ver.empty else 0, int((df_ver["Vehiculo"] == "Moto").sum()) if not df_ver.empty else 0, tot_ini_usd, tot_ver_bs, tot_ver_usd, cfg)
+            dl_a1.download_button("Descargar Reporte en PDF (.pdf)", pdf_adm_bytes, f"Reporte_Cobranza_{datetime.now().strftime('%Y%m%d')}.pdf", "application/pdf", key="dl_adm_cobranza_pdf")
+            dl_a2.download_button("Descargar Reporte en Excel (.xlsx)", buf_xl.getvalue(), f"Reporte_Cobranza_{datetime.now().strftime('%Y%m%d')}.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", key="dl_adm_cobranza_xl")
 
         st.divider()
         st.subheader("Recordatorios de Cobranza por Correo Electronico")
