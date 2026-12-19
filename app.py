@@ -1103,9 +1103,30 @@ elif st.session_state.rol == "usuario":
         st.markdown("#### Relacion General de Deudas — Todos los Puestos (Carros y Motos)")
         lista_todos = cached_query(
             _mandante=get_mandante_activo(),
-            sql="SELECT puesto, COALESCE(tipo_vehiculo,'Carro') AS tv, nombre, deuda_inicial_usd, saldo, saldo_usd FROM usuarios WHERE activo=1 ORDER BY saldo_usd DESC, puesto ASC"
+            sql="""
+                SELECT u.id, u.puesto, COALESCE(u.tipo_vehiculo,'Carro') AS tv, u.nombre,
+                       u.deuda_inicial_usd, u.saldo, u.saldo_usd,
+                       COALESCE(m.meses_pend, 0) AS meses_pend
+                FROM usuarios u
+                LEFT JOIN (
+                    SELECT usuario_id, COUNT(*) AS meses_pend
+                    FROM mensualidades
+                    WHERE pagado = 0
+                    GROUP BY usuario_id
+                ) m ON u.id = m.usuario_id
+                WHERE u.activo = 1
+            """
         )
         if lista_todos:
+            def _clave_orden_puesto(item):
+                es_moto = 1 if str(item.get("tv", "Carro")).strip().capitalize() == "Moto" else 0
+                p_str = str(item.get("puesto", "")).strip().upper()
+                digs = "".join(ch for ch in p_str if ch.isdigit())
+                num = int(digs) if digs else 999999
+                return (es_moto, num, p_str)
+
+            lista_todos = sorted(lista_todos, key=_clave_orden_puesto)
+
             tot_puestos = len(lista_todos)
             tot_carros = sum(1 for x in lista_todos if x["tv"] == "Carro")
             tot_motos = sum(1 for x in lista_todos if x["tv"] == "Moto")
@@ -1117,27 +1138,33 @@ elif st.session_state.rol == "usuario":
             d2.metric("Deuda Total (Bs.)", f"Bs. {tot_deuda_bs:,.2f}")
             d3.metric("Deuda Total (USD)", f"$ {tot_deuda_usd:,.2f}")
 
-            fc1, fc2, fc3 = st.columns([2, 1, 1])
+            fc1, fc2, fc3, fc4 = st.columns([2, 1, 1, 1])
             busq_p = fc1.text_input("Buscar por puesto o usuario", key="usr_busq_deuda").strip().lower()
             filtro_tv = fc2.selectbox("Tipo de Vehiculo", ["Todos", "Carro", "Moto"], key="usr_tv_deuda")
             solo_pend = fc3.checkbox("Solo con deuda (> $0)", value=False, key="usr_solo_deuda")
+            ocultar_nom = fc4.checkbox("Ocultar nombres", value=False, key="usr_priv_deuda")
 
-            df_todos = pd.DataFrame([
-                {
+            filas_deuda = []
+            for x in lista_todos:
+                if filtro_tv != "Todos" and x["tv"] != filtro_tv:
+                    continue
+                if solo_pend and float(x["saldo_usd"] or 0) <= 0:
+                    continue
+                nom_mostrar = x["nombre"] if (not ocultar_nom or x["id"] == usr["id"]) else "Reservado"
+                if busq_p and busq_p not in str(x["puesto"]).lower() and busq_p not in str(nom_mostrar).lower():
+                    continue
+                filas_deuda.append({
                     "Puesto": x["puesto"],
                     "Vehiculo": x["tv"],
-                    "Usuario": x["nombre"],
+                    "Usuario": nom_mostrar,
+                    "Meses Vencidos": int(x.get("meses_pend") or 0),
                     "Deuda Inicial (USD)": round(float(x["deuda_inicial_usd"] or 0), 2),
                     "Saldo Pendiente (Bs.)": round(float(x["saldo"] or 0), 2),
                     "Saldo Pendiente (USD)": round(float(x["saldo_usd"] or 0), 2),
                     "Estatus": "Solvente" if float(x["saldo_usd"] or 0) <= 0 else "Pendiente"
-                }
-                for x in lista_todos
-                if (filtro_tv == "Todos" or x["tv"] == filtro_tv)
-                and (not solo_pend or float(x["saldo_usd"] or 0) > 0)
-                and (not busq_p or busq_p in str(x["puesto"]).lower() or busq_p in str(x["nombre"]).lower())
-            ])
+                })
 
+            df_todos = pd.DataFrame(filas_deuda)
             if not df_todos.empty:
                 st.dataframe(df_todos, use_container_width=True, hide_index=True)
                 buf_deudas = io.BytesIO()
@@ -1154,7 +1181,6 @@ elif st.session_state.rol == "usuario":
                 st.info("No hay puestos que coincidan con los filtros seleccionados.")
         else:
             st.info("No hay puestos registrados en el sistema.")
-
     elif sec_u == "Estado de Resultado":
         render_estado_resultado_ui(cfg, key_pref="usr")
 
