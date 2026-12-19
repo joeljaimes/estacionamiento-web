@@ -1,4 +1,4 @@
-import streamlit as st
+﻿import streamlit as st
 import libsql_experimental as libsql
 import pandas as pd
 import requests
@@ -483,7 +483,7 @@ def generar_estado_resultado_pdf(etiqueta_per, t_ing_bs, t_ing_usd, t_egr_bs, t_
     y -= 18
     c.setFont("Helvetica-Bold", 8)
     c.drawString(50, y, "Fecha")
-    c.drawString(105, y, "Puesto / Propietario")
+    c.drawString(105, y, "Puesto / Usuario")
     c.drawString(265, y, "Metodo / Ref.")
     c.drawRightString(w - 115, y, "Monto Bs.")
     c.drawRightString(w - 50, y, "Monto USD")
@@ -582,8 +582,8 @@ def render_estado_resultado_ui(cfg, key_pref="usr"):
     if not ing_f.empty:
         ing_f["fecha_fmt"] = ing_f["fecha_pago"].apply(fmt_fecha)
         df_ing_show = ing_f[["fecha_fmt", "periodo_norm", "puesto", "propietario", "metodo", "referencia", "numero_recibo", "monto", "monto_usd"]].copy()
-        df_ing_show.columns = ["Fecha", "Periodo", "Puesto", "Propietario", "Metodo", "Referencia", "Recibo", "Monto Bs.", "Monto USD"]
-        tot_i = pd.DataFrame([{"Fecha": "", "Periodo": "", "Puesto": "", "Propietario": "TOTAL INGRESOS", "Metodo": "", "Referencia": "", "Recibo": f"{len(ing_f)} movs", "Monto Bs.": t_ing_bs, "Monto USD": t_ing_usd}])
+        df_ing_show.columns = ["Fecha", "Periodo", "Puesto", "Usuario", "Metodo", "Referencia", "Recibo", "Monto Bs.", "Monto USD"]
+        tot_i = pd.DataFrame([{"Fecha": "", "Periodo": "", "Puesto": "", "Usuario": "TOTAL INGRESOS", "Metodo": "", "Referencia": "", "Recibo": f"{len(ing_f)} movs", "Monto Bs.": t_ing_bs, "Monto USD": t_ing_usd}])
         st.dataframe(pd.concat([df_ing_show, tot_i], ignore_index=True), use_container_width=True, hide_index=True)
     else:
         df_ing_show = pd.DataFrame()
@@ -649,7 +649,7 @@ def generar_recibo_pdf(p, u, cfg):
     c.setFillColor(colors.black)
     y = h - 145
     c.setFont("Helvetica-Bold", 11)
-    c.drawString(50, y, "DATOS DEL PROPIETARIO / PUESTO")
+    c.drawString(50, y, "DATOS DEL USUARIO / PUESTO")
     c.line(50, y - 4, w - 50, y - 4)
     y -= 24
     c.setFont("Helvetica", 10)
@@ -954,7 +954,7 @@ with st.sidebar:
     if st.session_state.rol is None:
         es_ruta_admin = "gerencia" in st.query_params or str(st.query_params.get("modo", "")).strip().lower() == "gerencia"
         if not es_ruta_admin:
-            st.caption("Portal de Propietarios")
+            st.caption("Portal de Usuarios")
             p_in = st.text_input("Numero de Puesto (Carro: 1-208 | Moto: M-01 a M-50)").strip().upper()
             cl_in = st.text_input("Clave de Acceso", type="password")
             if st.button("Ingresar", use_container_width=True, type="primary"):
@@ -977,7 +977,7 @@ with st.sidebar:
                     st.rerun()
                 else:
                     st.error("Clave incorrecta.")
-            if st.button("Volver a Portal Propietarios", use_container_width=True):
+            if st.button("Volver a Portal Usuarios", use_container_width=True):
                 st.query_params.clear()
                 st.rerun()
     else:
@@ -1015,7 +1015,7 @@ elif st.session_state.rol == "usuario":
     c3.metric("Saldo Pendiente (Bs.)", f"Bs. {float(usr.get('saldo', 0)):,.2f}")
     c4.metric("Saldo Pendiente (USD)", f"$ {float(usr.get('saldo_usd', 0)):,.2f}")
 
-    sec_u = st.sidebar.radio("Menu Propietario", ["Estado de Cuenta", "Reportar Pago", "Pagos y Recibos", "Estado de Resultado", "Mis Datos"])
+    sec_u = st.sidebar.radio("Menu Usuario", ["Estado de Cuenta", "Reportar Pago", "Pagos y Recibos", "Relacion de Deudas (Todos los Puestos)", "Estado de Resultado", "Mis Datos"])
 
     if sec_u == "Estado de Cuenta":
         conn = get_conn()
@@ -1099,6 +1099,62 @@ elif st.session_state.rol == "usuario":
                 else:
                     ci.warning("PENDIENTE DE REVISION")
 
+    elif sec_u == "Relacion de Deudas (Todos los Puestos)":
+        st.markdown("#### Relacion General de Deudas — Todos los Puestos (Carros y Motos)")
+        lista_todos = cached_query(
+            _mandante=get_mandante_activo(),
+            sql="SELECT puesto, COALESCE(tipo_vehiculo,'Carro') AS tv, nombre, deuda_inicial_usd, saldo, saldo_usd FROM usuarios WHERE activo=1 ORDER BY saldo_usd DESC, puesto ASC"
+        )
+        if lista_todos:
+            tot_puestos = len(lista_todos)
+            tot_carros = sum(1 for x in lista_todos if x["tv"] == "Carro")
+            tot_motos = sum(1 for x in lista_todos if x["tv"] == "Moto")
+            tot_deuda_bs = sum(float(x["saldo"] or 0) for x in lista_todos)
+            tot_deuda_usd = sum(float(x["saldo_usd"] or 0) for x in lista_todos)
+
+            d1, d2, d3 = st.columns(3)
+            d1.metric("Puestos Activos", f"{tot_puestos} ({tot_carros} Carros / {tot_motos} Motos)")
+            d2.metric("Deuda Total (Bs.)", f"Bs. {tot_deuda_bs:,.2f}")
+            d3.metric("Deuda Total (USD)", f"$ {tot_deuda_usd:,.2f}")
+
+            fc1, fc2, fc3 = st.columns([2, 1, 1])
+            busq_p = fc1.text_input("Buscar por puesto o usuario", key="usr_busq_deuda").strip().lower()
+            filtro_tv = fc2.selectbox("Tipo de Vehiculo", ["Todos", "Carro", "Moto"], key="usr_tv_deuda")
+            solo_pend = fc3.checkbox("Solo con deuda (> $0)", value=False, key="usr_solo_deuda")
+
+            df_todos = pd.DataFrame([
+                {
+                    "Puesto": x["puesto"],
+                    "Vehiculo": x["tv"],
+                    "Usuario": x["nombre"],
+                    "Deuda Inicial (USD)": round(float(x["deuda_inicial_usd"] or 0), 2),
+                    "Saldo Pendiente (Bs.)": round(float(x["saldo"] or 0), 2),
+                    "Saldo Pendiente (USD)": round(float(x["saldo_usd"] or 0), 2),
+                    "Estatus": "Solvente" if float(x["saldo_usd"] or 0) <= 0 else "Pendiente"
+                }
+                for x in lista_todos
+                if (filtro_tv == "Todos" or x["tv"] == filtro_tv)
+                and (not solo_pend or float(x["saldo_usd"] or 0) > 0)
+                and (not busq_p or busq_p in str(x["puesto"]).lower() or busq_p in str(x["nombre"]).lower())
+            ])
+
+            if not df_todos.empty:
+                st.dataframe(df_todos, use_container_width=True, hide_index=True)
+                buf_deudas = io.BytesIO()
+                with pd.ExcelWriter(buf_deudas, engine="openpyxl") as writer:
+                    df_todos.to_excel(writer, index=False, sheet_name="Relacion_Deudas")
+                st.download_button(
+                    "Descargar Relacion de Deudas (.xlsx)",
+                    buf_deudas.getvalue(),
+                    f"Relacion_Deudas_Puestos_{datetime.now().strftime('%Y%m%d')}.xlsx",
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    key="dl_usr_deudas_xl"
+                )
+            else:
+                st.info("No hay puestos que coincidan con los filtros seleccionados.")
+        else:
+            st.info("No hay puestos registrados en el sistema.")
+
     elif sec_u == "Estado de Resultado":
         render_estado_resultado_ui(cfg, key_pref="usr")
 
@@ -1125,7 +1181,7 @@ elif st.session_state.rol == "admin":
         cm = sum(1 for x in res_u_list if x["tv"] == "Moto")
         sbs_tot = sum(float(x["saldo"] or 0) for x in res_u_list)
         susd_tot = sum(float(x["saldo_usd"] or 0) for x in res_u_list)
-        df_moro = pd.DataFrame([{"Puesto": x["puesto"], "Vehiculo": x["tv"], "Propietario": x["nombre"], "Cedula": x["cedula"], "Telefono": x["telefono"], "Correo": x["email"], "Deuda Ini USD": x["deuda_inicial_usd"], "Saldo Bs.": x["saldo"], "Saldo USD": x["saldo_usd"]} for x in res_u_list])
+        df_moro = pd.DataFrame([{"Puesto": x["puesto"], "Vehiculo": x["tv"], "Usuario": x["nombre"], "Cedula": x["cedula"], "Telefono": x["telefono"], "Correo": x["email"], "Deuda Ini USD": x["deuda_inicial_usd"], "Saldo Bs.": x["saldo"], "Saldo USD": x["saldo_usd"]} for x in res_u_list])
 
 
         m1, m2, m3, m4 = st.columns(4)
@@ -1285,7 +1341,7 @@ elif st.session_state.rol == "admin":
             gm1, gm2, gm3 = st.columns(3)
             m_desde = gm1.number_input("Desde Nro", min_value=1, max_value=50, value=1, step=1)
             m_hasta = gm2.number_input("Hasta Nro", min_value=1, max_value=50, value=50, step=1)
-            m_pref_nom = gm3.text_input("Nombre Base Propietario", value="Propietario Moto")
+            m_pref_nom = gm3.text_input("Nombre Base Usuario", value="Usuario Moto")
             if st.button("Generar Puestos de Moto (M-01..M-50)", type="primary"):
                 if m_desde > m_hasta:
                     st.error("El numero inicial no puede ser mayor al final.")
@@ -1367,15 +1423,15 @@ elif st.session_state.rol == "admin":
             if u_lote_raw:
                 filtro_lote = st.radio(
                     "Filtro rapido de lista",
-                    ["Todos", "Solo Motos (M-01..M-50)", "Solo Carros", "Solo Motos sin asignar ('Propietario Moto')"],
+                    ["Todos", "Solo Motos (M-01..M-50)", "Solo Carros", "Solo Motos sin asignar ('Usuario Moto')"],
                     horizontal=True
                 )
                 if filtro_lote == "Solo Motos (M-01..M-50)":
                     u_lote_f = [u for u in u_lote_raw if u["tv"] == "Moto"]
                 elif filtro_lote == "Solo Carros":
                     u_lote_f = [u for u in u_lote_raw if u["tv"] == "Carro"]
-                elif filtro_lote == "Solo Motos sin asignar ('Propietario Moto')":
-                    u_lote_f = [u for u in u_lote_raw if u["tv"] == "Moto" and str(u["nombre"]).startswith("Propietario Moto")]
+                elif filtro_lote == "Solo Motos sin asignar ('Usuario Moto')":
+                    u_lote_f = [u for u in u_lote_raw if u["tv"] == "Moto" and str(u["nombre"]).startswith("Usuario Moto")]
                 else:
                     u_lote_f = u_lote_raw
 
@@ -1435,7 +1491,7 @@ elif st.session_state.rol == "admin":
                     e6, e7 = st.columns(2)
                     edbs = e6.number_input("Deuda Ini (Bs.)", value=float(ued.get("deuda_inicial") or 0.0), format="%.2f")
                     edusd = e7.number_input("Deuda Ini (USD)", value=float(ued.get("deuda_inicial_usd") or 0.0), format="%.2f")
-                    nclave_u = st.text_input("Restablecer Clave Propietario (dejar vacio para conservar actual)", value="", type="password")
+                    nclave_u = st.text_input("Restablecer Clave Usuario (dejar vacio para conservar actual)", value="", type="password")
                     if st.form_submit_button("Actualizar Puesto", type="primary"):
                         epst_final = formatear_puesto_vehiculo(epst, etv)
                         if not epst_final or not enom.strip():
@@ -1806,9 +1862,9 @@ elif st.session_state.rol == "admin":
                             exacto = abs(dif) <= tol_bs
                             if exacto:
                                 usados_bco.add(mejor["idx"])
-                            filas_match.append({"Aprobar": exacto, "ID": p["id"], "Resultado Match": "Exacto (Ref + Monto)" if exacto else "Ref coincide / Dif. Monto", "Puesto": f"{p['puesto']} ({p['tv']})", "Propietario": p.get("nu") or "", "Periodo": p["periodo"], "Ref. Reportada": str(p["referencia"]), "Ref. Banco": mejor["ref"], "Fecha Banco": mejor["fecha"], "Reportado Bs.": mp, "Banco Bs.": mejor["monto"], "Diferencia Bs.": dif, "USD": round(float(p.get("monto_usd") or 0), 2)})
+                            filas_match.append({"Aprobar": exacto, "ID": p["id"], "Resultado Match": "Exacto (Ref + Monto)" if exacto else "Ref coincide / Dif. Monto", "Puesto": f"{p['puesto']} ({p['tv']})", "Usuario": p.get("nu") or "", "Periodo": p["periodo"], "Ref. Reportada": str(p["referencia"]), "Ref. Banco": mejor["ref"], "Fecha Banco": mejor["fecha"], "Reportado Bs.": mp, "Banco Bs.": mejor["monto"], "Diferencia Bs.": dif, "USD": round(float(p.get("monto_usd") or 0), 2)})
                         else:
-                            filas_match.append({"Aprobar": False, "ID": p["id"], "Resultado Match": "Sin coincidencia en extracto", "Puesto": f"{p['puesto']} ({p['tv']})", "Propietario": p.get("nu") or "", "Periodo": p["periodo"], "Ref. Reportada": str(p["referencia"]), "Ref. Banco": "-", "Fecha Banco": "-", "Reportado Bs.": mp, "Banco Bs.": 0.0, "Diferencia Bs.": -mp, "USD": round(float(p.get("monto_usd") or 0), 2)})
+                            filas_match.append({"Aprobar": False, "ID": p["id"], "Resultado Match": "Sin coincidencia en extracto", "Puesto": f"{p['puesto']} ({p['tv']})", "Usuario": p.get("nu") or "", "Periodo": p["periodo"], "Ref. Reportada": str(p["referencia"]), "Ref. Banco": "-", "Fecha Banco": "-", "Reportado Bs.": mp, "Banco Bs.": 0.0, "Diferencia Bs.": -mp, "USD": round(float(p.get("monto_usd") or 0), 2)})
                     df_res = pd.DataFrame(filas_match)
                     k1, k2, k3 = st.columns(3)
                     k1.metric("Coincidencia Exacta", int((df_res["Resultado Match"] == "Exacto (Ref + Monto)").sum()))
@@ -1816,7 +1872,7 @@ elif st.session_state.rol == "admin":
                     k3.metric("Sin Coincidencia", int((df_res["Resultado Match"] == "Sin coincidencia en extracto").sum()))
                     solo_coinc = st.checkbox("Mostrar solo pagos con coincidencia en el banco", value=False)
                     df_mostrar = df_res[df_res["Resultado Match"] != "Sin coincidencia en extracto"].copy() if solo_coinc else df_res.copy()
-                    df_edit = st.data_editor(df_mostrar, use_container_width=True, hide_index=True, disabled=["ID", "Resultado Match", "Puesto", "Propietario", "Periodo", "Ref. Reportada", "Ref. Banco", "Fecha Banco", "Reportado Bs.", "Banco Bs.", "Diferencia Bs.", "USD"])
+                    df_edit = st.data_editor(df_mostrar, use_container_width=True, hide_index=True, disabled=["ID", "Resultado Match", "Puesto", "Usuario", "Periodo", "Ref. Reportada", "Ref. Banco", "Fecha Banco", "Reportado Bs.", "Banco Bs.", "Diferencia Bs.", "USD"])
                     ids_ap = df_edit[df_edit["Aprobar"] == True]["ID"].tolist()
                     b1, b2 = st.columns([2, 1])
                     if b1.button(f"Aprobar {len(ids_ap)} Pago(s) y Enviar Recibos", type="primary", disabled=len(ids_ap) == 0, use_container_width=True):
@@ -1885,7 +1941,7 @@ elif st.session_state.rol == "admin":
             st.divider()
             with st.expander(f"Consola Tecnica - Reinicio de Mandante ({m_obj})"):
                 st.warning(f"Mandante activo: **{m_obj}**. Esta operacion elimina los registros transaccionales de {m_obj}.")
-                modo_reset = st.radio("Alcance:", ["Conservar Puestos/Propietarios y Configuracion (Saldos en 0)", "Limpieza Completa (Borrar tambien puestos/propietarios)"])
+                modo_reset = st.radio("Alcance:", ["Conservar Puestos/Usuarios y Configuracion (Saldos en 0)", "Limpieza Completa (Borrar tambien puestos/usuarios)"])
                 chk_reset = st.checkbox(f"Confirmo reiniciar mandante {m_obj}", key="chk_reset_prod")
                 if st.button(f"Reiniciar Mandante {m_obj}", type="primary", disabled=not chk_reset):
                     conn = get_conn()
