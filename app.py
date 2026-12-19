@@ -825,8 +825,6 @@ def generar_estado_resultado_pdf(etiqueta_per, t_ing_bs, t_ing_usd, t_egr_bs, t_
         c.setFillColor(colors.dimgray)
         c.setFont("Helvetica-Oblique", 7.5)
         c.drawString(50, y - 42, f"Emitido el {fch_em} | Sello criptografico de verificacion contable.")
-    except Exception:
-        pass
     c.line(50, y + 6, w - 50, y + 6)
     y -= 6
     _sum_eb = 0.0
