@@ -313,6 +313,25 @@ def init_db(mandante='PRD'):
     cur.execute("""CREATE TABLE IF NOT EXISTS vacaciones_liquidadas (id INTEGER PRIMARY KEY AUTOINCREMENT, empleado_id INTEGER, cedula TEXT, nombre TEXT, cargo TEXT, anio_servicio INTEGER, dias_disfrute INTEGER, dias_bono INTEGER, fecha_inicio TEXT, fecha_regreso TEXT, fecha_emision TEXT, tasa_bcv REAL DEFAULT 1.0, monto_vac_bs REAL DEFAULT 0.0, monto_bono_bs REAL DEFAULT 0.0, total_bs REAL DEFAULT 0.0, total_usd REAL DEFAULT 0.0)""")
     cur.execute("""CREATE TABLE IF NOT EXISTS feriados_rrhh (id INTEGER PRIMARY KEY AUTOINCREMENT, fecha TEXT UNIQUE NOT NULL, descripcion TEXT DEFAULT 'Feriado Nacional')""")
     cur.execute("""CREATE TABLE IF NOT EXISTS prestaciones_liquidadas (id INTEGER PRIMARY KEY AUTOINCREMENT, empleado_id INTEGER, cedula TEXT, nombre TEXT, cargo TEXT, fecha_ingreso TEXT, fecha_egreso TEXT, motivo_egreso TEXT DEFAULT 'Renuncia / Terminacion', antiguedad_txt TEXT, dias_garantia INTEGER DEFAULT 0, monto_garantia_bs REAL DEFAULT 0.0, monto_retroactivo_bs REAL DEFAULT 0.0, metodo_aplicado TEXT, total_bs REAL DEFAULT 0.0, total_usd REAL DEFAULT 0.0, tasa_bcv REAL DEFAULT 1.0)""")
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS movimientos_bancarios (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            fecha TEXT NOT NULL,
+            periodo TEXT NOT NULL,
+            banco TEXT DEFAULT '',
+            tipo TEXT DEFAULT 'Credito',
+            referencia TEXT DEFAULT '',
+            descripcion TEXT DEFAULT '',
+            monto_bs REAL DEFAULT 0.0,
+            monto_usd REAL DEFAULT 0.0,
+            tasa_aplicada REAL DEFAULT 1.0,
+            conciliado INTEGER DEFAULT 0,
+            pago_id INTEGER DEFAULT NULL,
+            gasto_id INTEGER DEFAULT NULL
+        )
+    """)
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_mb_per ON movimientos_bancarios(periodo)")
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_mb_ref ON movimientos_bancarios(referencia)")
     migraciones = {
         "configuracion": {
             "resend_reply_to": "TEXT DEFAULT ''",
@@ -1359,6 +1378,14 @@ def aprobar_pago(pid, cfg):
         "UPDATE mensualidades SET pagado=1 WHERE usuario_id=? AND periodo=?",
         (u["id"], p["periodo"])
     )
+    ref_dig = "".join(ch for ch in str(p["referencia"] or "") if ch.isdigit())
+    if len(ref_dig) >= 4:
+        mb_hit = cur.execute(
+            "SELECT id FROM movimientos_bancarios WHERE tipo='Credito' AND conciliado=0 AND (referencia LIKE ? OR ? LIKE '%' || referencia || '%') ORDER BY ABS(monto_bs - ?) ASC LIMIT 1",
+            (f"%{ref_dig}%", ref_dig, float(p["monto"] or 0))
+        ).fetchone()
+        if mb_hit:
+            cur.execute("UPDATE movimientos_bancarios SET conciliado=1, pago_id=? WHERE id=?", (pid, mb_hit["id"]))
     conn.commit()
     p_d = dict(cur.execute("SELECT * FROM pagos WHERE id=?", (pid,)).fetchone())
     u_d = dict(u)
@@ -1823,7 +1850,7 @@ elif st.session_state.rol == "usuario":
                 conn.commit(); conn.close(); limpiar_caches(); st.success("Datos actualizados.")
 
 elif st.session_state.rol == "admin":
-    sec_a = st.sidebar.radio("Modulos Administracion", ["Resumen y Reportes","Tasa BCV","Tarifas Carros y Motos","Puestos y Usuarios","Facturacion y Deudas","Validacion de Pagos","Gastos y Egresos","Nomina y RRHH","Estado de Resultado","Conciliacion Bancaria","Configuracion"])
+    sec_a = st.sidebar.radio("Modulos Administracion", ["Resumen y Reportes","Tasa BCV","Tarifas Carros y Motos","Puestos y Usuarios","Facturacion y Deudas","Validacion de Pagos","Gastos y Egresos","Nomina y RRHH","Estado de Resultado","Movimientos Bancarios","Conciliacion Bancaria","Configuracion"])
 
     if sec_a == "Resumen y Reportes":
         res_u_list = cached_query(_mandante=get_mandante_activo(), sql="SELECT puesto, COALESCE(tipo_vehiculo,'Carro') AS tv, nombre, cedula, telefono, email, deuda_inicial_usd, saldo, saldo_usd FROM usuarios WHERE activo=1 ORDER BY saldo_usd DESC, puesto ASC")
@@ -2373,6 +2400,28 @@ elif st.session_state.rol == "admin":
                     else:
                         st.markdown(f"[Ver Comprobante]({pr['comprobante_url']})")
                 if pr["estado"] == "Pendiente":
+                    _ref_p = "".join(ch for ch in str(pr.get("referencia", "")) if ch.isdigit())
+                    _mto_p = round(float(pr.get("monto") or 0), 2)
+                    _conn_m = get_conn()
+                    _cands_mb = []
+                    if len(_ref_p) >= 4:
+                        _cands_mb = [dict(x) for x in _conn_m.execute(
+                            "SELECT * FROM movimientos_bancarios WHERE tipo='Credito' AND (referencia LIKE ? OR ? LIKE '%' || referencia || '%')",
+                            (f"%{_ref_p}%", _ref_p)
+                        ).fetchall()]
+                    _conn_m.close()
+                    if _cands_mb:
+                        _best = min(_cands_mb, key=lambda x: abs(float(x.get("monto_bs") or 0) - _mto_p))
+                        _dif_b = round(float(_best.get("monto_bs") or 0) - _mto_p, 2)
+                        _ya_conc = int(_best.get("conciliado") or 0) == 1
+                        if _ya_conc:
+                            st.warning(f"Verificacion en Libro Bancario: Ref. `{_best['referencia']}` del {fmt_fecha(_best['fecha'])} por Bs. {float(_best['monto_bs']):,.2f} YA FUE CONCILIADA con otro pago (#{_best.get('pago_id')}).")
+                        elif abs(_dif_b) <= 0.50:
+                            st.success(f"Verificacion en Libro Bancario: COINCIDENCIA EXACTA | Fecha Banco: {fmt_fecha(_best['fecha'])} | Ref: `{_best['referencia']}` | Abono Banco: Bs. {float(_best['monto_bs']):,.2f} (Dif: Bs. {_dif_b:,.2f})")
+                        else:
+                            st.warning(f"Verificacion en Libro Bancario: REFERENCIA COINCIDE CON DIFERENCIA DE MONTO | Fecha Banco: {fmt_fecha(_best['fecha'])} | Abono Banco: Bs. {float(_best['monto_bs']):,.2f} vs Reportado: Bs. {_mto_p:,.2f} (Dif: Bs. {_dif_b:,.2f})")
+                    else:
+                        st.info("Verificacion en Libro Bancario: Sin coincidencia registrada aun en Movimientos Bancarios para esta referencia.")
                     c1, c2 = st.columns([1, 2])
                     if c1.button("Aprobar y Enviar Recibo", key=f"a_{pr['id']}", type="primary"):
                         ok, msg = aprobar_pago(pr["id"], cfg)
@@ -2617,45 +2666,48 @@ elif st.session_state.rol == "admin":
                 st.write(f"Garantia ({c['dg']}d): Bs. {c['pg']:,.2f} | Retroactivo: Bs. {c['pr']:,.2f} | Vacaciones ({c['dv']}d): Bs. {c['mv']:,.2f} | Bono Vac. ({c['dbv']}d): Bs. {c['mbv']:,.2f}")
 
                 st.divider()
-                st.markdown("#### Programacion y Liquidacion de Vacaciones")
-                dv_l, dbv_l = max(int(c["dv"]), 15), max(int(c["dbv"]), 15)
-                snd_l = ((float(el["sueldo_base_usd"]) + float(el["bono_usd"])) * tbcv) / 30.0
-                mv_l, mbv_l = round(dv_l * snd_l, 2), round(dbv_l * snd_l, 2)
-                tv_bs = round(mv_l + mbv_l, 2)
-                tv_usd = round(tv_bs / tbcv, 2) if tbcv > 0 else 0.0
+                st.markdown("#### Programacion y Liquidacion de Vacaciones (Art. 190 LOTTT)")
+                if int(c["anios"]) < 1:
+                    st.warning(f"A **{el['nombre']}** aun no le corresponden vacaciones anuales (Art. 190 LOTTT requiere **1 ano de servicio ininterrumpido**; antiguedad actual: **{c['meses']} meses y {c['dias']} dias**). Si el trabajador egresa antes del ano, las vacaciones fraccionadas (Art. 196 LOTTT) se liquidan en la pestaña **4. Prestaciones Sociales**.")
+                else:
+                    dv_l, dbv_l = int(c["dv"]), int(c["dbv"])
+                    snd_l = ((float(el["sueldo_base_usd"]) + float(el["bono_usd"])) * tbcv) / 30.0
+                    mv_l, mbv_l = round(dv_l * snd_l, 2), round(dbv_l * snd_l, 2)
+                    tv_bs = round(mv_l + mbv_l, 2)
+                    tv_usd = round(tv_bs / tbcv, 2) if tbcv > 0 else 0.0
 
-                fv1, fv2, fv3 = st.columns(3)
-                f_sal = fv1.date_input("Dia de Inicio / Disfrute", value=datetime.now(), format="DD/MM/YYYY", key=f"f_vi_{el['id']}")
-                f_ic, f_rc = calcular_fechas_vacaciones(f_sal, dv_l)
-                f_reg = fv2.date_input("Dia de Regreso / Reintegro", value=f_rc, format="DD/MM/YYYY", key=f"f_vr_{el['id']}")
-                anio_s = max(int(c["anios"]), 1)
-                fv3.metric("Periodo Vacacional", f"Ano {anio_s}", f"{dv_l} habiles + {dbv_l} bono")
+                    fv1, fv2, fv3 = st.columns(3)
+                    f_sal = fv1.date_input("Dia de Inicio / Disfrute", value=datetime.now(), format="DD/MM/YYYY", key=f"f_vi_{el['id']}")
+                    f_ic, f_rc = calcular_fechas_vacaciones(f_sal, dv_l)
+                    f_reg = fv2.date_input("Dia de Regreso / Reintegro", value=f_rc, format="DD/MM/YYYY", key=f"f_vr_{el['id']}")
+                    anio_s = max(int(c["anios"]), 1)
+                    fv3.metric("Periodo Vacacional", f"Ano {anio_s}", f"{dv_l} habiles + {dbv_l} bono")
 
-                st.info(f"**Disfrute:** {f_ic.strftime('%d/%m/%Y')} | **Regreso:** {f_reg.strftime('%d/%m/%Y')} | **Total a Liquidar:** Bs. {tv_bs:,.2f} ($ {tv_usd:,.2f} USD)")
+                    st.info(f"**Disfrute:** {f_ic.strftime('%d/%m/%Y')} | **Regreso:** {f_reg.strftime('%d/%m/%Y')} | **Total a Liquidar:** Bs. {tv_bs:,.2f} ($ {tv_usd:,.2f} USD)")
 
-                with st.form(f"frm_lv_{el['id']}"):
-                    rg_v = st.checkbox("Registrar liquidacion en Gastos y Egresos", value=True)
-                    if st.form_submit_button("Liquidar Vacaciones y Emitir Recibo", type="primary"):
-                        conn = get_conn(); cur = conn.cursor()
-                        dup = cur.execute("SELECT id FROM vacaciones_liquidadas WHERE cedula=? AND anio_servicio=?", (el["cedula"], anio_s)).fetchone()
-                        if dup:
-                            conn.close()
-                            st.warning(f"Ya existe VAC-{dup[0]:04d} para {el['nombre']} (Ano {anio_s}). Eliminala abajo si deseas reemitirla.")
-                        else:
-                            fh_e, per_e = datetime.now().strftime("%d/%m/%Y"), datetime.now().strftime("%m/%Y")
-                            fi_s, fr_s = f_ic.strftime("%d/%m/%Y"), f_reg.strftime("%d/%m/%Y")
-                            cur.execute(
-                                "INSERT INTO vacaciones_liquidadas (empleado_id,cedula,nombre,cargo,anio_servicio,dias_disfrute,dias_bono,fecha_inicio,fecha_regreso,fecha_emision,tasa_bcv,monto_vac_bs,monto_bono_bs,total_bs,total_usd) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                                (el["id"], el["cedula"], el["nombre"], el["cargo"], anio_s, dv_l, dbv_l, fi_s, fr_s, fh_e, tbcv, mv_l, mbv_l, tv_bs, tv_usd)
-                            )
-                            if rg_v and tv_bs > 0:
+                    with st.form(f"frm_lv_{el['id']}"):
+                        rg_v = st.checkbox("Registrar liquidacion en Gastos y Egresos", value=True)
+                        if st.form_submit_button("Liquidar Vacaciones y Emitir Recibo", type="primary"):
+                            conn = get_conn(); cur = conn.cursor()
+                            dup = cur.execute("SELECT id FROM vacaciones_liquidadas WHERE cedula=? AND anio_servicio=?", (el["cedula"], anio_s)).fetchone()
+                            if dup:
+                                conn.close()
+                                st.warning(f"Ya existe VAC-{dup[0]:04d} para {el['nombre']} (Ano {anio_s}). Eliminala abajo si deseas reemitirla.")
+                            else:
+                                fh_e, per_e = datetime.now().strftime("%d/%m/%Y"), datetime.now().strftime("%m/%Y")
+                                fi_s, fr_s = f_ic.strftime("%d/%m/%Y"), f_reg.strftime("%d/%m/%Y")
                                 cur.execute(
-                                    "INSERT INTO gastos (fecha,periodo,categoria,descripcion,proveedor,metodo_pago,referencia,moneda,monto,monto_usd,tasa_aplicada) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-                                    (fh_e, per_e, "Vigilancia y Seguridad", f"Liquidacion Vacaciones Ano {anio_s} ({fi_s} al {fr_s}) - {el['nombre']}", el["nombre"], "Transferencia", "", "BS", tv_bs, tv_usd, tbcv)
+                                    "INSERT INTO vacaciones_liquidadas (empleado_id,cedula,nombre,cargo,anio_servicio,dias_disfrute,dias_bono,fecha_inicio,fecha_regreso,fecha_emision,tasa_bcv,monto_vac_bs,monto_bono_bs,total_bs,total_usd) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                                    (el["id"], el["cedula"], el["nombre"], el["cargo"], anio_s, dv_l, dbv_l, fi_s, fr_s, fh_e, tbcv, mv_l, mbv_l, tv_bs, tv_usd)
                                 )
-                            conn.commit(); conn.close(); limpiar_caches()
-                            st.success(f"Vacaciones liquidadas para {el['nombre']}.")
-                            st.rerun()
+                                if rg_v and tv_bs > 0:
+                                    cur.execute(
+                                        "INSERT INTO gastos (fecha,periodo,categoria,descripcion,proveedor,metodo_pago,referencia,moneda,monto,monto_usd,tasa_aplicada) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                                        (fh_e, per_e, "Vigilancia y Seguridad", f"Liquidacion Vacaciones Ano {anio_s} ({fi_s} al {fr_s}) - {el['nombre']}", el["nombre"], "Transferencia", "", "BS", tv_bs, tv_usd, tbcv)
+                                    )
+                                conn.commit(); conn.close(); limpiar_caches()
+                                st.success(f"Vacaciones liquidadas para {el['nombre']}.")
+                                st.rerun()
 
                 _c_v = get_conn(); _c_v.execute("""CREATE TABLE IF NOT EXISTS vacaciones_liquidadas (id INTEGER PRIMARY KEY AUTOINCREMENT, empleado_id INTEGER, cedula TEXT, nombre TEXT, cargo TEXT, anio_servicio INTEGER, dias_disfrute INTEGER, dias_bono INTEGER, fecha_inicio TEXT, fecha_regreso TEXT, fecha_emision TEXT, tasa_bcv REAL DEFAULT 1.0, monto_vac_bs REAL DEFAULT 0.0, monto_bono_bs REAL DEFAULT 0.0, total_bs REAL DEFAULT 0.0, total_usd REAL DEFAULT 0.0)"""); _c_v.commit(); _c_v.close()
                 liqs = cached_query(_mandante=get_mandante_activo(), sql="SELECT * FROM vacaciones_liquidadas ORDER BY id DESC LIMIT 30")
@@ -2718,6 +2770,121 @@ elif st.session_state.rol == "admin":
 
     elif sec_a == "Estado de Resultado":
         render_estado_resultado_ui(cfg, key_pref="adm")
+
+    elif sec_a == "Movimientos Bancarios":
+        st.subheader("Gestion y Libro de Movimientos Bancarios")
+        tbcv = float(cfg.get("tasa_bcv") or 1.0)
+        bco_def = cfg.get("banco_receptor") or BANCOS_VENEZUELA[0]
+
+        def _parse_monto_bco(val):
+            s = str(val or "").strip()
+            if not s or s.lower() == "nan": return 0.0
+            neg = s.startswith("-") or (s.startswith("(") and s.endswith(")"))
+            s = "".join(ch for ch in s if ch.isdigit() or ch in ".,")
+            if not s: return 0.0
+            if "," in s and "." in s:
+                s = s.replace(".", "").replace(",", ".") if s.rfind(",") > s.rfind(".") else s.replace(",", "")
+            elif "," in s:
+                s = s.replace(".", "").replace(",", ".") if len(s.split(",")[-1]) == 2 else s.replace(",", "")
+            try:
+                v = float(s)
+                return -v if neg else v
+            except Exception: return 0.0
+
+        tab_list, tab_imp, tab_man, tab_gas, tab_ed = st.tabs(["1. Libro de Movimientos", "2. Importar Extracto", "3. Registro Manual", "4. Enviar Debitos a Gastos", "5. Editar / Eliminar"])
+
+        with tab_list:
+            movs_db = cached_query(_mandante=get_mandante_activo(), sql="SELECT * FROM movimientos_bancarios ORDER BY id DESC")
+            f1, f2, f3 = st.columns([1.2, 1.2, 2])
+            per_mb = f1.text_input("Periodo (MM/AAAA)", value=datetime.now().strftime("%m/%Y"), key="mb_per_f").strip()
+            tipo_mb = f2.selectbox("Tipo de Movimiento", ["Todos", "Credito", "Debito"], key="mb_tipo_f")
+            busq_mb = f3.text_input("Buscar referencia o descripcion", key="mb_q_f").strip().lower()
+            filtrados = [m for m in movs_db if (not per_mb or fmt_periodo(per_mb) == fmt_periodo(m.get("periodo", ""))) and (tipo_mb == "Todos" or str(m.get("tipo", "")) == tipo_mb) and (not busq_mb or busq_mb in str(m.get("referencia", "")).lower() or busq_mb in str(m.get("descripcion", "")).lower())]
+            tot_cred_bs = sum(float(x["monto_bs"] or 0) for x in filtrados if x["tipo"] == "Credito")
+            tot_deb_bs = sum(float(x["monto_bs"] or 0) for x in filtrados if x["tipo"] == "Debito")
+            neto_bco_bs = round(tot_cred_bs - tot_deb_bs, 2)
+            neto_bco_usd = round(neto_bco_bs / tbcv, 2) if tbcv > 0 else 0.0
+            k1, k2, k3, k4 = st.columns(4)
+            k1.metric("Total Creditos (Bs.)", f"Bs. {tot_cred_bs:,.2f}")
+            k2.metric("Total Debitos (Bs.)", f"Bs. {tot_deb_bs:,.2f}")
+            k3.metric("Saldo Neto Periodo (Bs.)", f"Bs. {neto_bco_bs:,.2f}")
+            k4.metric("Equivalente Neto (USD)", f"$ {neto_bco_usd:,.2f}")
+            if filtrados:
+                df_mb = pd.DataFrame(filtrados).copy()
+                df_mb["fecha"] = df_mb["fecha"].apply(fmt_fecha)
+                df_mb["Estado"] = df_mb.apply(lambda r: f"Conciliado (Pago #{r['pago_id']})" if int(r.get("conciliado") or 0) == 1 and r.get("pago_id") else (f"En Gastos (#{r['gasto_id']})" if r.get("gasto_id") else ("Conciliado" if int(r.get("conciliado") or 0) == 1 else "Pendiente")), axis=1)
+                cols_ver = ["id", "fecha", "periodo", "banco", "tipo", "referencia", "descripcion", "monto_bs", "monto_usd", "Estado"]
+                st.dataframe(df_mb[cols_ver], use_container_width=True, hide_index=True)
+                b_xl = io.BytesIO()
+                with pd.ExcelWriter(b_xl, engine="openpyxl") as writer: df_mb[cols_ver].to_excel(writer, index=False, sheet_name="Movimientos_Bancarios")
+                st.download_button("Descargar Libro Bancario (.xlsx)", b_xl.getvalue(), f"Movimientos_Bancarios_{datetime.now().strftime('%Y%m%d')}.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+            else:
+                st.info("No hay movimientos bancarios registrados para los filtros aplicados.")
+        with tab_man:
+            with st.form("f_mb_manual", clear_on_submit=True):
+                m1, m2, m3 = st.columns(3)
+                mfch = m1.date_input("Fecha", value=datetime.now(), format="DD/MM/YYYY")
+                mper = m2.text_input("Periodo (MM/AAAA)", value=datetime.now().strftime("%m/%Y"))
+                mtipo = m3.selectbox("Tipo", ["Credito", "Debito"])
+                m4, m5, m6 = st.columns(3)
+                mbco = m4.selectbox("Banco", BANCOS_VENEZUELA, index=BANCOS_VENEZUELA.index(bco_def) if bco_def in BANCOS_VENEZUELA else 0)
+                mref = m5.text_input("Referencia").strip()
+                mmto = m6.number_input("Monto (Bs.)", min_value=0.01, format="%.2f")
+                mdsc = st.text_input("Descripcion / Concepto").strip()
+                if st.form_submit_button("Guardar Movimiento Bancario", type="primary"):
+                    if not mdsc: st.error("Indique una descripcion para el movimiento.")
+                    else:
+                        m_usd = round(mmto / tbcv, 2) if tbcv > 0 else 0.0
+                        conn = get_conn()
+                        conn.execute("INSERT INTO movimientos_bancarios (fecha, periodo, banco, tipo, referencia, descripcion, monto_bs, monto_usd, tasa_aplicada) VALUES (?,?,?,?,?,?,?,?,?)", (mfch.strftime("%d/%m/%Y"), fmt_periodo(mper), mbco, mtipo, mref, mdsc, round(mmto, 2), m_usd, tbcv))
+                        conn.commit(); conn.close(); limpiar_caches(); st.success("Movimiento bancario registrado."); st.rerun()
+
+        with tab_gas:
+            st.caption("Transfiera comisiones bancarias o cargos registrados como Debito directamente al modulo de Gastos y Egresos.")
+            debs_pend = cached_query(_mandante=get_mandante_activo(), sql="SELECT * FROM movimientos_bancarios WHERE tipo='Debito' AND (gasto_id IS NULL OR gasto_id=0) ORDER BY id DESC")
+            if debs_pend:
+                cat_def_mb = st.selectbox("Categoria de Gasto por Defecto", CATEGORIAS_GASTO, index=CATEGORIAS_GASTO.index("Impuestos y Comisiones Bancarias") if "Impuestos y Comisiones Bancarias" in CATEGORIAS_GASTO else 0)
+                df_deb = pd.DataFrame([{"Enviar": False, "ID": d["id"], "Fecha": fmt_fecha(d["fecha"]), "Periodo": fmt_periodo(d["periodo"]), "Referencia": d.get("referencia", ""), "Descripcion": d.get("descripcion", ""), "Monto Bs.": round(float(d.get("monto_bs") or 0), 2), "Monto USD": round(float(d.get("monto_usd") or 0), 2)} for d in debs_pend])
+                ed_deb = st.data_editor(df_deb, use_container_width=True, hide_index=True, disabled=["ID", "Fecha", "Periodo", "Referencia", "Descripcion", "Monto Bs.", "Monto USD"])
+                ids_g = ed_deb[ed_deb["Enviar"] == True]["ID"].tolist()
+                if st.button(f"Registrar {len(ids_g)} Debito(s) en Gastos y Egresos", type="primary", disabled=len(ids_g) == 0):
+                    conn = get_conn(); cur = conn.cursor(); env_g = 0
+                    for mid in ids_g:
+                        row_m = cur.execute("SELECT * FROM movimientos_bancarios WHERE id=?", (int(mid),)).fetchone()
+                        if row_m:
+                            cur.execute("INSERT INTO gastos (fecha,periodo,categoria,descripcion,proveedor,metodo_pago,banco_origen,referencia,moneda,monto,monto_usd,tasa_aplicada) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", (row_m["fecha"], fmt_periodo(row_m["periodo"]), cat_def_mb, row_m["descripcion"], row_m["banco"], "Transferencia", row_m["banco"], row_m["referencia"], "BS", row_m["monto_bs"], row_m["monto_usd"], row_m["tasa_aplicada"]))
+                            gid_new = cur.execute("SELECT last_insert_rowid()").fetchone()[0]
+                            cur.execute("UPDATE movimientos_bancarios SET gasto_id=?, conciliado=1 WHERE id=?", (gid_new, int(mid)))
+                            env_g += 1
+                    conn.commit(); conn.close(); limpiar_caches(); st.success(f"Se transfirieron {env_g} movimiento(s) a Gastos y Egresos."); st.rerun()
+            else:
+                st.info("No hay debitos bancarios pendientes por enviar a Gastos y Egresos.")
+
+        with tab_ed:
+            movs_ed = cached_query(_mandante=get_mandante_activo(), sql="SELECT * FROM movimientos_bancarios ORDER BY id DESC LIMIT 200")
+            if movs_ed:
+                ops_mb = {f"#{x['id']} | {fmt_fecha(x['fecha'])} | {x['tipo']} | Ref: {x['referencia']} | Bs. {float(x['monto_bs']):,.2f} - {str(x['descripcion'])[:30]}": x for x in movs_ed}
+                msel = ops_mb[st.selectbox("Seleccionar Movimiento", list(ops_mb.keys()), key="sel_mb_ed")]
+                with st.form("f_ed_mb"):
+                    e1, e2, e3 = st.columns(3)
+                    efch = e1.text_input("Fecha (DD/MM/AAAA)", value=fmt_fecha(msel["fecha"]))
+                    eper = e2.text_input("Periodo (MM/AAAA)", value=fmt_periodo(msel["periodo"]))
+                    etipo = e3.selectbox("Tipo", ["Credito", "Debito"], index=0 if msel["tipo"] == "Credito" else 1)
+                    e4, e5, e6 = st.columns(3)
+                    eref = e4.text_input("Referencia", value=msel.get("referencia", ""))
+                    embs = e5.number_input("Monto Bs.", value=float(msel.get("monto_bs") or 0.0), format="%.2f")
+                    emusd = e6.number_input("Monto USD", value=float(msel.get("monto_usd") or 0.0), format="%.2f")
+                    edsc = st.text_input("Descripcion", value=msel.get("descripcion", ""))
+                    econc = st.checkbox("Marcado como Conciliado", value=int(msel.get("conciliado") or 0) == 1)
+                    b1, b2 = st.columns(2)
+                    if b1.form_submit_button("Actualizar Movimiento", type="primary"):
+                        conn = get_conn()
+                        conn.execute("UPDATE movimientos_bancarios SET fecha=?, periodo=?, tipo=?, referencia=?, descripcion=?, monto_bs=?, monto_usd=?, conciliado=? WHERE id=?", (efch.strip(), fmt_periodo(eper), etipo, eref.strip(), edsc.strip(), embs, emusd, 1 if econc else 0, msel["id"]))
+                        conn.commit(); conn.close(); limpiar_caches(); st.success("Movimiento actualizado."); st.rerun()
+                    if b2.form_submit_button("Eliminar Movimiento"):
+                        conn = get_conn(); conn.execute("DELETE FROM movimientos_bancarios WHERE id=?", (msel["id"],)); conn.commit(); conn.close(); limpiar_caches(); st.warning("Movimiento eliminado."); st.rerun()
+            else:
+                st.info("No hay movimientos registrados para editar.")
 
     elif sec_a == "Conciliacion Bancaria":
         st.subheader("Conciliacion Bancaria Inteligente (Cruce por Referencia y Monto)")
