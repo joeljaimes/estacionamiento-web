@@ -72,6 +72,16 @@ def formatear_puesto_vehiculo(puesto_raw, tipo_vehiculo):
 def fmt_fecha(val):
     if not val: return ""
     s = str(val).strip()
+    if s.endswith(".0"): s = s[:-2]
+    if len(s) == 8 and s.isdigit():
+        try:
+            dt = datetime.strptime(s, "%d%m%Y")
+            return dt.strftime("%d/%m/%Y")
+        except Exception:
+            try:
+                dt = datetime.strptime(s, "%Y%m%d")
+                return dt.strftime("%d/%m/%Y")
+            except Exception: pass
     for fmt in ("%d/%m/%Y", "%Y-%m-%d", "%Y-%m-%d %H:%M", "%d/%m/%Y %H:%M"):
         try:
             dt = datetime.strptime(s[:16] if ":" in s else s[:10], fmt)
@@ -3004,7 +3014,7 @@ elif st.session_state.rol == "admin":
                                 conn.execute("INSERT INTO movimientos_bancarios (fecha, periodo, banco, tipo, referencia, descripcion, monto_bs, monto_usd, tasa_aplicada) VALUES (?,?,?,?,?,?,?,?,?)", (f_man_str, fmt_periodo(mper), mbco, mtipo, ref_norm_m if len(ref_norm_m) >= 4 else mref, mdsc, m_abs_m, m_usd, tbcv))
                                 conn.commit(); conn.close(); limpiar_caches(); st.success("Movimiento registrado correctamente."); st.rerun()
 
-            movs_db = cached_query(_mandante=get_mandante_activo(), sql="SELECT * FROM movimientos_bancarios ORDER BY id DESC")
+            movs_db = cached_query(_mandante=get_mandante_activo(), sql="SELECT id, fecha, periodo, banco, tipo, referencia, descripcion, CAST(monto_bs AS REAL) AS monto_bs, CAST(monto_usd AS REAL) AS monto_usd, tasa_aplicada, COALESCE(conciliado,0) AS conciliado, pago_id, gasto_id FROM movimientos_bancarios ORDER BY id DESC")
             f1, f2, f3 = st.columns([1.2, 1.2, 2])
             per_mb = f1.text_input("Periodo (MM/AAAA)", value=datetime.now().strftime("%m/%Y"), key="mb_per_f").strip()
             tipo_mb = f2.selectbox("Tipo", ["Todos", "Credito", "Debito"], key="mb_tipo_f")
@@ -3041,7 +3051,7 @@ elif st.session_state.rol == "admin":
             if filtrados:
                 df_mb = pd.DataFrame(filtrados).copy()
                 df_mb["fecha"] = df_mb["fecha"].apply(fmt_fecha)
-                df_mb["Estado"] = df_mb.apply(lambda r: f"Conciliado (Pago #{r['pago_id']})" if int(r.get("conciliado") or 0) == 1 and r.get("pago_id") else (f"En Gastos (#{r['gasto_id']})" if r.get("gasto_id") else ("Conciliado" if int(r.get("conciliado") or 0) == 1 else "Pendiente")), axis=1)
+                df_mb["Estado"] = df_mb.apply(lambda r: f"Conciliado (Pago #{int(r['pago_id'])})" if int(r.get("conciliado") or 0) == 1 and pd.notna(r.get("pago_id")) and int(r.get("pago_id") or 0) > 0 else (f"En Gastos (#{int(r['gasto_id'])})" if pd.notna(r.get("gasto_id")) and int(r.get("gasto_id") or 0) > 0 else ("Conciliado" if int(r.get("conciliado") or 0) == 1 else "Pendiente")), axis=1)
                 cols_ver = ["id", "fecha", "periodo", "banco", "tipo", "referencia", "descripcion", "monto_bs", "monto_usd", "Estado"]
                 st.dataframe(df_mb[cols_ver], use_container_width=True, hide_index=True)
                 b_xl = io.BytesIO()
@@ -3072,7 +3082,16 @@ elif st.session_state.rol == "admin":
                 st.info("No hay debitos bancarios pendientes por enviar a Gastos y Egresos.")
 
         with t_ed:
-            movs_ed = cached_query(_mandante=get_mandante_activo(), sql="SELECT * FROM movimientos_bancarios ORDER BY id DESC LIMIT 200")
+            with st.expander("Limpieza Masiva del Libro Bancario (Borrar registros erroneos)", expanded=False):
+                st.warning("Use esta opcion si desea vaciar los movimientos bancarios cargados con columnas desfasadas para volver a importar el extracto correctamente.")
+                chk_vaciar_mb = st.checkbox("Confirmo eliminar TODOS los movimientos del Libro Bancario", key="chk_vaciar_mb")
+                if st.button("Vaciar Libro Bancario Completo", disabled=not chk_vaciar_mb):
+                    conn = get_conn()
+                    conn.execute("DELETE FROM movimientos_bancarios")
+                    try: conn.execute("DELETE FROM sqlite_sequence WHERE name='movimientos_bancarios'")
+                    except Exception: pass
+                    conn.commit(); conn.close(); limpiar_caches(); st.success("Libro Bancario vaciado."); st.rerun()
+            movs_ed = cached_query(_mandante=get_mandante_activo(), sql="SELECT id, fecha, periodo, banco, tipo, referencia, descripcion, CAST(monto_bs AS REAL) AS monto_bs, CAST(monto_usd AS REAL) AS monto_usd, COALESCE(conciliado,0) AS conciliado, pago_id, gasto_id FROM movimientos_bancarios ORDER BY id DESC LIMIT 200")
             if movs_ed:
                 ops_mb = {f"#{x['id']} | {fmt_fecha(x['fecha'])} | {x['tipo']} | Ref: {x['referencia']} | Bs. {float(x['monto_bs']):,.2f} - {str(x['descripcion'])[:30]}": x for x in movs_ed}
                 msel = ops_mb[st.selectbox("Seleccionar Movimiento", list(ops_mb.keys()), key="sel_mb_ed")]
