@@ -2607,23 +2607,44 @@ elif st.session_state.rol == "admin":
                 with st.form(f"frm_nom_{ep['id']}_{tnom}"):
                     f1, f2 = st.columns(2)
                     dbs = f1.number_input("Deducciones Bs. (IVSS/FAOV/RPE)", min_value=0.0, value=ded_sug, format="%.2f")
-                    rgas = f2.checkbox("Registrar en Gastos y Egresos", value=True)
+                    rgas = f2.checkbox("Contabilizar en Gastos y Egresos al cerrar", value=True)
                     nbs = round(sbs + bbs + cbs - dbs, 2)
                     nusd = round(nbs / tbcv, 2) if tbcv > 0 else 0.0
-                    st.info(f"Trabajador: **{ep['nombre']}** | Sueldo+Bono: Bs. {sbs+bbs:,.2f} | Cestaticket: Bs. {cbs:,.2f} | Neto: **Bs. {nbs:,.2f} ($ {nusd:,.2f})**")
-                    if st.form_submit_button("Emitir Recibo de Nomina", type="primary"):
-                        conn = get_conn(); cur = conn.cursor()
-                        dup = cur.execute("SELECT id FROM recibos_nomina WHERE cedula=? AND periodo=? AND tipo_pago=?", (ep["cedula"], pnom, tnom)).fetchone()
-                        if dup:
-                            conn.close()
-                            st.warning(f"Ya existe el recibo NOM-{dup[0]:04d} para {ep['nombre']} ({tnom} - {pnom}). Eliminalo abajo si deseas reemitirlo.")
-                        else:
-                            fh = datetime.now().strftime("%d/%m/%Y")
-                            cur.execute("INSERT INTO recibos_nomina (empleado_id,cedula,nombre,cargo,periodo,fecha_emision,tasa_bcv,sueldo_bs,bono_bs,cestaticket_bs,deducciones_bs,neto_bs,neto_usd,tipo_pago) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (ep["id"], ep["cedula"], ep["nombre"], ep["cargo"], pnom, fh, tbcv, sbs, bbs, cbs, dbs, nbs, nusd, tnom))
-                            if rgas and nbs > 0:
-                                cur.execute("INSERT INTO gastos (fecha,periodo,categoria,descripcion,proveedor,metodo_pago,referencia,moneda,monto,monto_usd,tasa_aplicada) VALUES (?,?,?,?,?,?,?,?,?,?,?)", (fh, pnom, "Vigilancia y Seguridad", f"Nomina {tnom} - {ep['nombre']}", ep["nombre"], "Transferencia", "", "BS", nbs, nusd, tbcv))
-                            conn.commit(); conn.close(); limpiar_caches()
-                            st.success(f"Recibo emitido para {ep['nombre']}.")
+                    if st.form_submit_button("1. Previsualizar Nomina antes de Cerrar"):
+                        st.session_state["prev_nom_data"] = {"ep": dict(ep), "pnom": pnom, "tnom": tnom, "sbs": sbs, "bbs": bbs, "cbs": cbs, "dbs": dbs, "nbs": nbs, "nusd": nusd, "rgas": rgas, "tbcv": tbcv}
+
+                pvn = st.session_state.get("prev_nom_data")
+                if pvn and pvn["ep"]["id"] == ep["id"] and pvn["pnom"] == pnom and pvn["tnom"] == tnom:
+                    with st.container(border=True):
+                        st.markdown("##### Vista Previa de Liquidacion de Nomina (Sin Contabilizar Aun)")
+                        st.dataframe(pd.DataFrame([
+                            {"Concepto": "Sueldo Base", "Tipo": "Asignacion", "Monto Bs.": pvn["sbs"]},
+                            {"Concepto": "Bono Especial", "Tipo": "Asignacion", "Monto Bs.": pvn["bbs"]},
+                            {"Concepto": "Cestaticket Socialista", "Tipo": "Asignacion", "Monto Bs.": pvn["cbs"]},
+                            {"Concepto": "Deducciones Legales (IVSS/FAOV/RPE)", "Tipo": "Deduccion", "Monto Bs.": -pvn["dbs"]},
+                            {"Concepto": "NETO A PAGAR", "Tipo": "Total", "Monto Bs.": pvn["nbs"]}
+                        ]), use_container_width=True, hide_index=True)
+                        st.caption(f"Trabajador: **{pvn['ep']['nombre']}** ({pvn['ep']['cedula']}) | Periodo: **{pvn['pnom']}** ({pvn['tnom']}) | Equivalente: **$ {pvn['nusd']:,.2f} USD** | Cruce con Gastos: **{'SI' if pvn['rgas'] else 'NO'}**")
+                        b_p1, b_p2, b_p3 = st.columns([1.4, 2, 1])
+                        mock_r = {"id": 0, "empleado_id": pvn["ep"]["id"], "cedula": pvn["ep"]["cedula"], "nombre": pvn["ep"]["nombre"], "cargo": pvn["ep"]["cargo"], "periodo": pvn["pnom"], "fecha_emision": datetime.now().strftime("%d/%m/%Y"), "tasa_bcv": pvn["tbcv"], "sueldo_bs": pvn["sbs"], "bono_bs": pvn["bbs"], "cestaticket_bs": pvn["cbs"], "deducciones_bs": pvn["dbs"], "neto_bs": pvn["nbs"], "neto_usd": pvn["nusd"], "tipo_pago": pvn["tnom"]}
+                        b_p1.download_button("Descargar Borrador PDF", generar_recibo_nomina_pdf(mock_r, cfg), f"Borrador_Nomina_{pvn['ep']['cedula']}.pdf", "application/pdf", use_container_width=True)
+                        if b_p2.button("2. Confirmar Cierre, Contabilizar y Emitir PDF", type="primary", use_container_width=True, key="btn_cierre_nom_ok"):
+                            conn = get_conn(); cur = conn.cursor()
+                            dup = cur.execute("SELECT id FROM recibos_nomina WHERE cedula=? AND periodo=? AND tipo_pago=?", (pvn["ep"]["cedula"], pvn["pnom"], pvn["tnom"])).fetchone()
+                            if dup:
+                                conn.close()
+                                st.warning(f"Ya existe el recibo NOM-{dup[0]:04d} para {pvn['ep']['nombre']} ({pvn['tnom']} - {pvn['pnom']}). Eliminalo abajo si deseas reemitirlo.")
+                            else:
+                                fh = datetime.now().strftime("%d/%m/%Y")
+                                cur.execute("INSERT INTO recibos_nomina (empleado_id,cedula,nombre,cargo,periodo,fecha_emision,tasa_bcv,sueldo_bs,bono_bs,cestaticket_bs,deducciones_bs,neto_bs,neto_usd,tipo_pago) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (pvn["ep"]["id"], pvn["ep"]["cedula"], pvn["ep"]["nombre"], pvn["ep"]["cargo"], pvn["pnom"], fh, pvn["tbcv"], pvn["sbs"], pvn["bbs"], pvn["cbs"], pvn["dbs"], pvn["nbs"], pvn["nusd"], pvn["tnom"]))
+                                if pvn["rgas"] and pvn["nbs"] > 0:
+                                    cur.execute("INSERT INTO gastos (fecha,periodo,categoria,descripcion,proveedor,metodo_pago,banco_origen,referencia,moneda,monto,monto_usd,tasa_aplicada) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", (fh, pvn["pnom"], "Vigilancia y Seguridad", f"Nomina {pvn['tnom']} - {pvn['ep']['nombre']}", pvn["ep"]["nombre"], "Transferencia", "", "", "BS", pvn["nbs"], pvn["nusd"], pvn["tbcv"]))
+                                conn.commit(); conn.close(); limpiar_caches()
+                                st.session_state.pop("prev_nom_data", None)
+                                st.success(f"Cierre completado: Recibo emitido y contabilizado para {pvn['ep']['nombre']}.")
+                                st.rerun()
+                        if b_p3.button("Cancelar Vista Previa", use_container_width=True, key="btn_canc_prev_nom"):
+                            st.session_state.pop("prev_nom_data", None)
                             st.rerun()
 
             recs = cached_query(_mandante=get_mandante_activo(), sql="SELECT * FROM recibos_nomina ORDER BY id DESC LIMIT 40")
@@ -2686,27 +2707,40 @@ elif st.session_state.rol == "admin":
                     st.info(f"**Disfrute:** {f_ic.strftime('%d/%m/%Y')} | **Regreso:** {f_reg.strftime('%d/%m/%Y')} | **Total a Liquidar:** Bs. {tv_bs:,.2f} ($ {tv_usd:,.2f} USD)")
 
                     with st.form(f"frm_lv_{el['id']}"):
-                        rg_v = st.checkbox("Registrar liquidacion en Gastos y Egresos", value=True)
-                        if st.form_submit_button("Liquidar Vacaciones y Emitir Recibo", type="primary"):
-                            conn = get_conn(); cur = conn.cursor()
-                            dup = cur.execute("SELECT id FROM vacaciones_liquidadas WHERE cedula=? AND anio_servicio=?", (el["cedula"], anio_s)).fetchone()
-                            if dup:
-                                conn.close()
-                                st.warning(f"Ya existe VAC-{dup[0]:04d} para {el['nombre']} (Ano {anio_s}). Eliminala abajo si deseas reemitirla.")
-                            else:
-                                fh_e, per_e = datetime.now().strftime("%d/%m/%Y"), datetime.now().strftime("%m/%Y")
-                                fi_s, fr_s = f_ic.strftime("%d/%m/%Y"), f_reg.strftime("%d/%m/%Y")
-                                cur.execute(
-                                    "INSERT INTO vacaciones_liquidadas (empleado_id,cedula,nombre,cargo,anio_servicio,dias_disfrute,dias_bono,fecha_inicio,fecha_regreso,fecha_emision,tasa_bcv,monto_vac_bs,monto_bono_bs,total_bs,total_usd) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                                    (el["id"], el["cedula"], el["nombre"], el["cargo"], anio_s, dv_l, dbv_l, fi_s, fr_s, fh_e, tbcv, mv_l, mbv_l, tv_bs, tv_usd)
-                                )
-                                if rg_v and tv_bs > 0:
-                                    cur.execute(
-                                        "INSERT INTO gastos (fecha,periodo,categoria,descripcion,proveedor,metodo_pago,referencia,moneda,monto,monto_usd,tasa_aplicada) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-                                        (fh_e, per_e, "Vigilancia y Seguridad", f"Liquidacion Vacaciones Ano {anio_s} ({fi_s} al {fr_s}) - {el['nombre']}", el["nombre"], "Transferencia", "", "BS", tv_bs, tv_usd, tbcv)
-                                    )
-                                conn.commit(); conn.close(); limpiar_caches()
-                                st.success(f"Vacaciones liquidadas para {el['nombre']}.")
+                        rg_v = st.checkbox("Contabilizar liquidacion en Gastos y Egresos al cerrar", value=True)
+                        if st.form_submit_button("1. Previsualizar Vacaciones antes de Cerrar"):
+                            st.session_state["prev_vac_data"] = {"el": dict(el), "anio_s": anio_s, "dv_l": dv_l, "dbv_l": dbv_l, "fi_s": f_ic.strftime("%d/%m/%Y"), "fr_s": f_reg.strftime("%d/%m/%Y"), "mv_l": mv_l, "mbv_l": mbv_l, "tv_bs": tv_bs, "tv_usd": tv_usd, "rg_v": rg_v, "tbcv": tbcv}
+
+                    pvv = st.session_state.get("prev_vac_data")
+                    if pvv and pvv["el"]["id"] == el["id"] and pvv["anio_s"] == anio_s:
+                        with st.container(border=True):
+                            st.markdown("##### Vista Previa de Liquidacion de Vacaciones (Sin Contabilizar Aun)")
+                            st.dataframe(pd.DataFrame([
+                                {"Concepto": f"Dias de Disfrute Vacacional ({pvv['dv_l']} dias habiles)", "Monto Bs.": pvv["mv_l"]},
+                                {"Concepto": f"Bono Vacacional Art. 192 LOTTT ({pvv['dbv_l']} dias)", "Monto Bs.": pvv["mbv_l"]},
+                                {"Concepto": "TOTAL LIQUIDACION VACACIONES", "Monto Bs.": pvv["tv_bs"]}
+                            ]), use_container_width=True, hide_index=True)
+                            st.caption(f"Trabajador: **{pvv['el']['nombre']}** | Ano Servicio: **{pvv['anio_s']}** | Disfrute: **{pvv['fi_s']}** al **{pvv['fr_s']}** | Total: **$ {pvv['tv_usd']:,.2f} USD** | Cruce con Gastos: **{'SI' if pvv['rg_v'] else 'NO'}**")
+                            bv1, bv2, bv3 = st.columns([1.4, 2, 1])
+                            clc_prev_v = {"anios": pvv["anio_s"], "meses": 0, "dias": 0, "dv": pvv["dv_l"], "dbv": pvv["dbv_l"], "mv": pvv["mv_l"], "mbv": pvv["mbv_l"], "tv": pvv["tv_bs"]}
+                            bv1.download_button("Descargar Borrador PDF", generar_recibo_vacaciones_pdf(pvv["el"], clc_prev_v, pvv["tbcv"], cfg, pvv["fi_s"], pvv["fr_s"], 0), f"Borrador_Vacaciones_{pvv['el']['cedula']}.pdf", "application/pdf", use_container_width=True)
+                            if bv2.button("2. Confirmar Cierre, Contabilizar y Emitir PDF", type="primary", use_container_width=True, key="btn_cierre_vac_ok"):
+                                conn = get_conn(); cur = conn.cursor()
+                                dup = cur.execute("SELECT id FROM vacaciones_liquidadas WHERE cedula=? AND anio_servicio=?", (pvv["el"]["cedula"], pvv["anio_s"])).fetchone()
+                                if dup:
+                                    conn.close()
+                                    st.warning(f"Ya existe VAC-{dup[0]:04d} para {pvv['el']['nombre']} (Ano {pvv['anio_s']}). Elimina la abajo si deseas reemitirla.")
+                                else:
+                                    fh_e, per_e = datetime.now().strftime("%d/%m/%Y"), datetime.now().strftime("%m/%Y")
+                                    cur.execute("INSERT INTO vacaciones_liquidadas (empleado_id,cedula,nombre,cargo,anio_servicio,dias_disfrute,dias_bono,fecha_inicio,fecha_regreso,fecha_emision,tasa_bcv,monto_vac_bs,monto_bono_bs,total_bs,total_usd) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (pvv["el"]["id"], pvv["el"]["cedula"], pvv["el"]["nombre"], pvv["el"]["cargo"], pvv["anio_s"], pvv["dv_l"], pvv["dbv_l"], pvv["fi_s"], pvv["fr_s"], fh_e, pvv["tbcv"], pvv["mv_l"], pvv["mbv_l"], pvv["tv_bs"], pvv["tv_usd"]))
+                                    if pvv["rg_v"] and pvv["tv_bs"] > 0:
+                                        cur.execute("INSERT INTO gastos (fecha,periodo,categoria,descripcion,proveedor,metodo_pago,banco_origen,referencia,moneda,monto,monto_usd,tasa_aplicada) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", (fh_e, per_e, "Vigilancia y Seguridad", f"Liquidacion Vacaciones Ano {pvv['anio_s']} ({pvv['fi_s']} al {pvv['fr_s']}) - {pvv['el']['nombre']}", pvv["el"]["nombre"], "Transferencia", "", "", "BS", pvv["tv_bs"], pvv["tv_usd"], pvv["tbcv"]))
+                                    conn.commit(); conn.close(); limpiar_caches()
+                                    st.session_state.pop("prev_vac_data", None)
+                                    st.success(f"Vacaciones cerradas y contabilizadas para {pvv['el']['nombre']}.")
+                                    st.rerun()
+                            if bv3.button("Cancelar Vista Previa", use_container_width=True, key="btn_canc_prev_vac"):
+                                st.session_state.pop("prev_vac_data", None)
                                 st.rerun()
 
                 _c_v = get_conn(); _c_v.execute("""CREATE TABLE IF NOT EXISTS vacaciones_liquidadas (id INTEGER PRIMARY KEY AUTOINCREMENT, empleado_id INTEGER, cedula TEXT, nombre TEXT, cargo TEXT, anio_servicio INTEGER, dias_disfrute INTEGER, dias_bono INTEGER, fecha_inicio TEXT, fecha_regreso TEXT, fecha_emision TEXT, tasa_bcv REAL DEFAULT 1.0, monto_vac_bs REAL DEFAULT 0.0, monto_bono_bs REAL DEFAULT 0.0, total_bs REAL DEFAULT 0.0, total_usd REAL DEFAULT 0.0)"""); _c_v.commit(); _c_v.close()
@@ -2745,18 +2779,41 @@ elif st.session_state.rol == "admin":
                     fegr = fp1.date_input("Fecha de Egreso", value=datetime.now(), format="DD/MM/YYYY")
                     megr = fp2.selectbox("Motivo", ["Renuncia Voluntaria", "Terminacion de Contrato", "Despido Justificado", "Despido Injustificado (Doble)", "Mutuo Acuerdo"])
                     fp3, fp4 = st.columns(2)
-                    rgp = fp3.checkbox("Registrar en Gastos y Egresos", value=True)
-                    megr_chk = fp4.checkbox("Marcar como Egresado (inactivo)", value=False)
-                    if st.form_submit_button("Emitir Liquidacion de Prestaciones (Finiquito)", type="primary"):
-                        conn = get_conn(); cur = conn.cursor()
-                        cur.execute("""CREATE TABLE IF NOT EXISTS prestaciones_liquidadas (id INTEGER PRIMARY KEY AUTOINCREMENT, empleado_id INTEGER, cedula TEXT, nombre TEXT, cargo TEXT, fecha_ingreso TEXT, fecha_egreso TEXT, motivo_egreso TEXT DEFAULT 'Renuncia / Terminacion', antiguedad_txt TEXT, dias_garantia INTEGER DEFAULT 0, monto_garantia_bs REAL DEFAULT 0.0, monto_retroactivo_bs REAL DEFAULT 0.0, metodo_aplicado TEXT, total_bs REAL DEFAULT 0.0, total_usd REAL DEFAULT 0.0, tasa_bcv REAL DEFAULT 1.0)""")
-                        tf_bs = round(mm_bs * 2.0, 2) if "Doble" in megr else mm_bs
-                        tf_usd = round(tf_bs / tbcv, 2) if tbcv > 0 else 0.0
-                        cur.execute("INSERT INTO prestaciones_liquidadas (empleado_id,cedula,nombre,cargo,fecha_ingreso,fecha_egreso,motivo_egreso,antiguedad_txt,dias_garantia,monto_garantia_bs,monto_retroactivo_bs,metodo_aplicado,total_bs,total_usd,tasa_bcv) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (eps["id"], eps["cedula"], eps["nombre"], eps["cargo"], eps["fecha_ingreso"], fegr.strftime("%d/%m/%Y"), megr, f"{cp['anios']}a {cp['meses']}m {cp['dias']}d", cp["dg"], cp["pg"], cp["pr"], met_s, tf_bs, tf_usd, tbcv))
-                        if rgp and tf_bs > 0:
-                            cur.execute("INSERT INTO gastos (fecha,periodo,categoria,descripcion,proveedor,metodo_pago,referencia,moneda,monto,monto_usd,tasa_aplicada) VALUES (?,?,?,?,?,?,?,?,?,?,?)", (datetime.now().strftime("%d/%m/%Y"), datetime.now().strftime("%m/%Y"), "Vigilancia y Seguridad", f"Prestaciones Sociales ({megr}) - {eps['nombre']}", eps["nombre"], "Transferencia", "", "BS", tf_bs, tf_usd, tbcv))
-                        if megr_chk: cur.execute("UPDATE empleados SET activo=0 WHERE id=?", (eps["id"],))
-                        conn.commit(); conn.close(); limpiar_caches(); st.success("Liquidacion emitida."); st.rerun()
+                    rgp = fp3.checkbox("Contabilizar en Gastos y Egresos al cerrar", value=True)
+                    megr_chk = fp4.checkbox("Marcar como Egresado (inactivo) al cerrar", value=False)
+                    if st.form_submit_button("1. Previsualizar Finiquito antes de Cerrar"):
+                        tf_bs_p = round(mm_bs * 2.0, 2) if "Doble" in megr else mm_bs
+                        tf_usd_p = round(tf_bs_p / tbcv, 2) if tbcv > 0 else 0.0
+                        st.session_state["prev_pres_data"] = {"eps": dict(eps), "fegr_s": fegr.strftime("%d/%m/%Y"), "megr": megr, "ant_txt": f"{cp['anios']}a {cp['meses']}m {cp['dias']}d", "dg": cp["dg"], "pg": cp["pg"], "pr": cp["pr"], "met_s": met_s, "tf_bs": tf_bs_p, "tf_usd": tf_usd_p, "rgp": rgp, "megr_chk": megr_chk, "tbcv": tbcv}
+
+                pvp = st.session_state.get("prev_pres_data")
+                if pvp and pvp["eps"]["id"] == eps["id"]:
+                    with st.container(border=True):
+                        st.markdown("##### Vista Previa de Liquidacion de Prestaciones Sociales (Sin Contabilizar Aun)")
+                        st.dataframe(pd.DataFrame([
+                            {"Concepto": f"Garantia Trimestral/Anual ({pvp['dg']} dias)", "Monto Bs.": pvp["pg"]},
+                            {"Concepto": "Calculo Retroactivo (30 dias/ano salario integral)", "Monto Bs.": pvp["pr"]},
+                            {"Concepto": f"TOTAL FINIQUITO APLICABLE ({pvp['megr']})", "Monto Bs.": pvp["tf_bs"]}
+                        ]), use_container_width=True, hide_index=True)
+                        st.caption(f"Trabajador: **{pvp['eps']['nombre']}** | Ingreso: **{pvp['eps']['fecha_ingreso']}** | Egreso: **{pvp['fegr_s']}** | Antiguedad: **{pvp['ant_txt']}** | Total: **$ {pvp['tf_usd']:,.2f} USD** | Cruce Gastos: **{'SI' if pvp['rgp'] else 'NO'}**")
+                        bp1, bp2, bp3 = st.columns([1.4, 2, 1])
+                        mock_pr = {"id": 0, "empleado_id": pvp["eps"]["id"], "cedula": pvp["eps"]["cedula"], "nombre": pvp["eps"]["nombre"], "cargo": pvp["eps"]["cargo"], "fecha_ingreso": pvp["eps"]["fecha_ingreso"], "fecha_egreso": pvp["fegr_s"], "motivo_egreso": pvp["megr"], "antiguedad_txt": pvp["ant_txt"], "dias_garantia": pvp["dg"], "monto_garantia_bs": pvp["pg"], "monto_retroactivo_bs": pvp["pr"], "metodo_aplicado": pvp["met_s"], "total_bs": pvp["tf_bs"], "total_usd": pvp["tf_usd"], "tasa_bcv": pvp["tbcv"]}
+                        bp1.download_button("Descargar Borrador PDF", generar_recibo_prestaciones_pdf(mock_pr, cfg), f"Borrador_Prestaciones_{pvp['eps']['cedula']}.pdf", "application/pdf", use_container_width=True)
+                        if bp2.button("2. Confirmar Cierre, Contabilizar y Emitir PDF", type="primary", use_container_width=True, key="btn_cierre_pres_ok"):
+                            conn = get_conn(); cur = conn.cursor()
+                            cur.execute("""CREATE TABLE IF NOT EXISTS prestaciones_liquidadas (id INTEGER PRIMARY KEY AUTOINCREMENT, empleado_id INTEGER, cedula TEXT, nombre TEXT, cargo TEXT, fecha_ingreso TEXT, fecha_egreso TEXT, motivo_egreso TEXT DEFAULT 'Renuncia / Terminacion', antiguedad_txt TEXT, dias_garantia INTEGER DEFAULT 0, monto_garantia_bs REAL DEFAULT 0.0, monto_retroactivo_bs REAL DEFAULT 0.0, metodo_aplicado TEXT, total_bs REAL DEFAULT 0.0, total_usd REAL DEFAULT 0.0, tasa_bcv REAL DEFAULT 1.0)""")
+                            cur.execute("INSERT INTO prestaciones_liquidadas (empleado_id,cedula,nombre,cargo,fecha_ingreso,fecha_egreso,motivo_egreso,antiguedad_txt,dias_garantia,monto_garantia_bs,monto_retroactivo_bs,metodo_aplicado,total_bs,total_usd,tasa_bcv) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (pvp["eps"]["id"], pvp["eps"]["cedula"], pvp["eps"]["nombre"], pvp["eps"]["cargo"], pvp["eps"]["fecha_ingreso"], pvp["fegr_s"], pvp["megr"], pvp["ant_txt"], pvp["dg"], pvp["pg"], pvp["pr"], pvp["met_s"], pvp["tf_bs"], pvp["tf_usd"], pvp["tbcv"]))
+                            if pvp["rgp"] and pvp["tf_bs"] > 0:
+                                cur.execute("INSERT INTO gastos (fecha,periodo,categoria,descripcion,proveedor,metodo_pago,banco_origen,referencia,moneda,monto,monto_usd,tasa_aplicada) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", (datetime.now().strftime("%d/%m/%Y"), datetime.now().strftime("%m/%Y"), "Vigilancia y Seguridad", f"Prestaciones Sociales ({pvp['megr']}) - {pvp['eps']['nombre']}", pvp["eps"]["nombre"], "Transferencia", "", "", "BS", pvp["tf_bs"], pvp["tf_usd"], pvp["tbcv"]))
+                            if pvp["megr_chk"]: cur.execute("UPDATE empleados SET activo=0 WHERE id=?", (pvp["eps"]["id"],))
+                            conn.commit(); conn.close(); limpiar_caches()
+                            st.session_state.pop("prev_pres_data", None)
+                            st.success("Liquidacion de prestaciones cerrada y contabilizada.")
+                            st.rerun()
+                        if bp3.button("Cancelar Vista Previa", use_container_width=True, key="btn_canc_prev_pres"):
+                            st.session_state.pop("prev_pres_data", None)
+                            st.rerun()
+
                 _cpq = get_conn(); _cpq.execute("""CREATE TABLE IF NOT EXISTS prestaciones_liquidadas (id INTEGER PRIMARY KEY AUTOINCREMENT, empleado_id INTEGER, cedula TEXT, nombre TEXT, cargo TEXT, fecha_ingreso TEXT, fecha_egreso TEXT, motivo_egreso TEXT DEFAULT 'Renuncia / Terminacion', antiguedad_txt TEXT, dias_garantia INTEGER DEFAULT 0, monto_garantia_bs REAL DEFAULT 0.0, monto_retroactivo_bs REAL DEFAULT 0.0, metodo_aplicado TEXT, total_bs REAL DEFAULT 0.0, total_usd REAL DEFAULT 0.0, tasa_bcv REAL DEFAULT 1.0)"""); _cpq.commit(); _cpq.close()
                 prests = cached_query(_mandante=get_mandante_activo(), sql="SELECT * FROM prestaciones_liquidadas ORDER BY id DESC LIMIT 30")
                 if prests:
