@@ -1143,6 +1143,100 @@ def generar_recibo_nomina_pdf(rec, cfg):
     y -= 12
     c.setFont("Helvetica-Bold", 11)
     c.drawString(50, y, f"NETO A PAGAR: Bs. {float(rec.get('neto_bs', 0)):,.2f} ($ {float(rec.get('neto_usd', 0)):,.2f} USD)")
+    try:
+        from reportlab.graphics.barcode import qr
+        from reportlab.graphics.shapes import Drawing
+        from reportlab.graphics import renderPDF
+        sello_raw = f"NOM-{rec.get('id', 0):04d}|{rec.get('cedula', '')}|{rec.get('periodo', '')}|{float(rec.get('neto_usd', 0)):.2f}"
+        sello_hash = hmac.new(str(cfg.get("admin_pass", "erp")).encode("utf-8"), sello_raw.encode("utf-8"), hashlib.sha256).hexdigest()[:10].upper()
+        qr_texto = (
+            f"RECIBO DE NOMINA: NOM-{rec.get('id', 0):04d}\n"
+            f"EMPRESA: {cfg.get('nombre_empresa', '')}\n"
+            f"TRABAJADOR: {rec.get('nombre', '')} ({rec.get('cedula', '')})\n"
+            f"PERIODO: {rec.get('periodo', '')} | {rec.get('tipo_pago', '')}\n"
+            f"NETO: Bs.{float(rec.get('neto_bs', 0)):,.2f} ($ {float(rec.get('neto_usd', 0)):,.2f})\n"
+            f"SELLO: {sello_hash}"
+        )
+        qr_widget = qr.QrCodeWidget(qr_texto)
+        b_qr = qr_widget.getBounds()
+        qw, qh = b_qr[2] - b_qr[0], b_qr[3] - b_qr[1]
+        d_qr = Drawing(82, 82, transform=[82.0 / qw, 0, 0, 82.0 / qh, 0, 0])
+        d_qr.add(qr_widget)
+        renderPDF.draw(d_qr, c, w - 132, y - 95)
+        c.setFont("Helvetica-Bold", 7)
+        c.setFillColor(colors.dimgray)
+        c.drawCentredString(w - 91, y - 105, f"Sello Digital: {sello_hash}")
+    except Exception:
+        pass
+    c.setFont("Helvetica-Oblique", 8)
+    c.setFillColor(colors.dimgray)
+    c.drawString(50, y - 45, f"Emitido el {datetime.now().strftime('%d/%m/%Y %H:%M')} | Escanee el QR para verificar.")
+    c.showPage(); c.save(); buf.seek(0)
+    return buf.getvalue()
+
+def generar_recibo_vacaciones_pdf(emp, calc, tbcv, cfg):
+    buf = io.BytesIO()
+    c = canvas.Canvas(buf, pagesize=letter)
+    w, h = letter
+    c.setFillColor(colors.HexColor("#1E3A8A"))
+    c.rect(40, h - 105, w - 80, 65, fill=1, stroke=0)
+    c.setFillColor(colors.white)
+    c.setFont("Helvetica-Bold", 14)
+    c.drawString(55, h - 65, str(cfg.get("nombre_empresa", "Administradora Estacionamiento C.A.")))
+    c.setFont("Helvetica-Bold", 11)
+    c.drawRightString(w - 55, h - 68, "RECIBO DE VACACIONES (LOTTT)")
+    c.setFont("Helvetica", 9)
+    c.drawRightString(w - 55, h - 84, f"Fecha: {datetime.now().strftime('%d/%m/%Y')} | Tasa BCV: Bs. {tbcv:,.2f}")
+    c.setFillColor(colors.black)
+    y = h - 135
+    c.setFont("Helvetica-Bold", 10)
+    c.drawString(50, y, f"Trabajador: {emp.get('nombre', '')} | CI: {emp.get('cedula', '')} | Cargo: {emp.get('cargo', '')}")
+    y -= 18
+    c.setFont("Helvetica", 9.5)
+    c.drawString(50, y, f"Fecha Ingreso: {emp.get('fecha_ingreso', '')} | Antiguedad: {calc['anios']} años, {calc['meses']} meses, {calc['dias']} dias")
+    y -= 28
+    tot_usd = round(calc["tv"] / tbcv, 2) if tbcv > 0 else 0.0
+    for lbl, val in [
+        (f"Disfrute de Vacaciones Art. 190 LOTTT ({calc['dv']} dias)", calc["mv"]),
+        (f"Bono Vacacional Art. 192 LOTTT ({calc['dbv']} dias)", calc["mbv"]),
+    ]:
+        c.drawString(50, y, lbl)
+        c.drawRightString(w - 50, y, f"Bs. {float(val):,.2f}")
+        y -= 18
+    y -= 12
+    c.setFont("Helvetica-Bold", 11)
+    c.drawString(50, y, f"TOTAL VACACIONES Y BONO: Bs. {calc['tv']:,.2f} ($ {tot_usd:,.2f} USD)")
+    y -= 50
+    c.line(60, y, 230, y)
+    c.line(w - 230, y, w - 60, y)
+    c.setFont("Helvetica", 8.5)
+    c.drawCentredString(145, y - 13, "Administracion")
+    c.drawCentredString(w - 145, y - 13, f"Recibi Conforme: {emp.get('cedula', '')}")
+    try:
+        from reportlab.graphics.barcode import qr
+        from reportlab.graphics.shapes import Drawing
+        from reportlab.graphics import renderPDF
+        sello_raw = f"VAC|{emp.get('cedula', '')}|{calc['anios']}A|{tot_usd:.2f}"
+        sello_hash = hmac.new(str(cfg.get("admin_pass", "erp")).encode("utf-8"), sello_raw.encode("utf-8"), hashlib.sha256).hexdigest()[:10].upper()
+        qr_texto = (
+            f"COMPROBANTE VACACIONES LOTTT\n"
+            f"EMPRESA: {cfg.get('nombre_empresa', '')}\n"
+            f"TRABAJADOR: {emp.get('nombre', '')} ({emp.get('cedula', '')})\n"
+            f"ANTIGUEDAD: {calc['anios']}a {calc['meses']}m {calc['dias']}d\n"
+            f"TOTAL: Bs.{calc['tv']:,.2f} ($ {tot_usd:,.2f})\n"
+            f"SELLO: {sello_hash}"
+        )
+        qr_widget = qr.QrCodeWidget(qr_texto)
+        b_qr = qr_widget.getBounds()
+        qw, qh = b_qr[2] - b_qr[0], b_qr[3] - b_qr[1]
+        d_qr = Drawing(82, 82, transform=[82.0 / qw, 0, 0, 82.0 / qh, 0, 0])
+        d_qr.add(qr_widget)
+        renderPDF.draw(d_qr, c, w - 132, y - 105)
+        c.setFont("Helvetica-Bold", 7)
+        c.setFillColor(colors.dimgray)
+        c.drawCentredString(w - 91, y - 115, f"Sello Digital: {sello_hash}")
+    except Exception:
+        pass
     c.showPage(); c.save(); buf.seek(0)
     return buf.getvalue()
 
@@ -2380,6 +2474,7 @@ elif st.session_state.rol == "admin":
                 k2.metric("Prestaciones Art. 142", f"Bs. {max(c['pg'], c['pr']):,.2f}")
                 k3.metric("Vacaciones + Bono", f"Bs. {c['tv']:,.2f}", f"{c['dv']} dias")
                 st.write(f"Garantia ({c['dg']}d): Bs. {c['pg']:,.2f} | Retroactivo: Bs. {c['pr']:,.2f} | Vacaciones ({c['dv']}d): Bs. {c['mv']:,.2f} | Bono Vac. ({c['dbv']}d): Bs. {c['mbv']:,.2f}")
+                st.download_button("Descargar Recibo de Vacaciones (PDF con QR)", generar_recibo_vacaciones_pdf(el, c, tbcv, cfg), f"Vacaciones_{el['cedula']}.pdf", "application/pdf", key="dl_vac_qr")
 
     elif sec_a == "Estado de Resultado":
         render_estado_resultado_ui(cfg, key_pref="adm")
