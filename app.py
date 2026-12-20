@@ -226,6 +226,59 @@ def verificar_clave(clave_ingresada, clave_guardada):
             return False
     return hmac.compare_digest(ing, grd)
 
+
+def _secreto_licencia():
+    try:
+        s = str(st.secrets.get("DEV_MASTER_PASS", "")).strip()
+        if s:
+            return s
+    except Exception:
+        pass
+    return "LICENCIA_MAESTRA_ERP_2026"
+
+def generar_token_licencia(fecha_vence_iso, rif_empresa=""):
+    f_clean = str(fecha_vence_iso or "").strip()[:10]
+    r_clean = str(rif_empresa or "").strip().upper()
+    raw = f"{f_clean}|{r_clean}"
+    firma = hmac.new(_secreto_licencia().encode("utf-8"), raw.encode("utf-8"), hashlib.sha256).hexdigest()[:12].upper()
+    return f"{f_clean}:{firma}"
+
+def validar_token_licencia(token_ingresado, rif_empresa=""):
+    try:
+        tok = str(token_ingresado or "").strip().upper()
+        if ":" not in tok:
+            return False, "", "Formato de codigo invalido."
+        f_part, firma_part = tok.split(":", 1)
+        dt_v = datetime.strptime(f_part, "%Y-%m-%d").date()
+        esperado = generar_token_licencia(f_part, rif_empresa)
+        if hmac.compare_digest(tok, esperado):
+            return True, dt_v.strftime("%Y-%m-%d"), "Codigo valido."
+        return False, "", "El codigo de activacion no corresponde a esta empresa o fue alterado."
+    except Exception:
+        return False, "", "Fecha o codigo de licencia invalido."
+
+def evaluar_estado_licencia(cfg_dict):
+    f_str = str(cfg_dict.get("licencia_vence") or "").strip()
+    if not f_str:
+        try:
+            f_str = str(st.secrets.get("LICENCIA_VENCE", "")).strip()
+        except Exception:
+            f_str = ""
+    if not f_str:
+        return {"estado": "Activa", "dias_atraso": 0, "vence": "Sin limite"}
+    try:
+        dt_vence = datetime.strptime(f_str[:10], "%Y-%m-%d").date()
+    except Exception:
+        return {"estado": "Activa", "dias_atraso": 0, "vence": f_str}
+
+    hoy = datetime.now().date()
+    if hoy <= dt_vence:
+        return {"estado": "Activa", "dias_atraso": 0, "vence": dt_vence.strftime("%d/%m/%Y")}
+    dias_mora = (hoy - dt_vence).days
+    if dias_mora <= 60:
+        return {"estado": "Gracia", "dias_atraso": dias_mora, "vence": dt_vence.strftime("%d/%m/%Y")}
+    return {"estado": "Suspendida", "dias_atraso": dias_mora, "vence": dt_vence.strftime("%d/%m/%Y")}
+
 @st.cache_resource
 def init_db(mandante='PRD'):
     conn = get_conn()
@@ -349,7 +402,8 @@ def init_db(mandante='PRD'):
             "tasa_bcv": "REAL DEFAULT 1.0",
             "fecha_tasa_bcv": "TEXT DEFAULT ''",
             "tarifa_carro_usd": "REAL DEFAULT 10.0",
-            "tarifa_moto_usd": "REAL DEFAULT 5.0"
+            "tarifa_moto_usd": "REAL DEFAULT 5.0",
+            "licencia_vence": "TEXT DEFAULT ''"
         },
         "usuarios": {
             "tipo_vehiculo": "TEXT DEFAULT 'Carro'",
@@ -1759,7 +1813,37 @@ elif st.session_state.rol == "usuario":
             d3.metric("Deuda Total (USD)", f"$ {tot_deuda_usd:,.2f}")
             d4.metric("Relacion Tasa Bs./USD", f"Bs. {tasa_rel_tot:,.2f}", f"BCV: Bs. {tasa_bcv_act:,.2f}")
 
-            if st.session_state.get("dev_auth", False):
+    
+        st.divider()
+        st.subheader("Estado de Licencia del Sistema")
+        inf_c = evaluar_estado_licencia(cfg)
+        st.write(f"**Estado actual:** `{inf_c['estado']}` | **Vigencia hasta:** `{inf_c['vence']}`")
+        lc1, lc2 = st.columns([3, 1])
+        tok_cfg = lc1.text_input("Codigo de Licencia de Activacion", placeholder="AAAA-MM-DD:CODIGO", key="inp_tok_lic_cfg")
+        if lc2.button("Aplicar Codigo", key="btn_act_lic_cfg", use_container_width=True):
+            ok_l, n_fecha, msg_l = validar_token_licencia(tok_cfg, cfg.get("rif", ""))
+            if ok_l:
+                conn = get_conn()
+                conn.execute("UPDATE configuracion SET licencia_vence = ?", (n_fecha,))
+                conn.commit()
+                conn.close()
+                limpiar_caches()
+                st.success(f"Licencia renovada hasta {fmt_fecha(n_fecha)}.")
+                st.rerun()
+            else:
+                st.error(msg_l)
+
+        if st.session_state.get("dev_auth", False):
+            with st.expander("Generador de Codigos de Licencia (Uso Exclusivo Desarrollador)"):
+                st.caption("Genere aqui el codigo de activacion para esta empresa tras confirmar su pago.")
+                g1, g2 = st.columns(2)
+                f_nueva_lic = g1.date_input("Nueva Fecha de Vencimiento", value=datetime.now(), format="DD/MM/YYYY", key="dev_f_lic")
+                rif_obj = g2.text_input("RIF de la Empresa a Licenciar", value=cfg.get("rif", ""), key="dev_rif_lic")
+                tok_generado = generar_token_licencia(f_nueva_lic.strftime("%Y-%m-%d"), rif_obj)
+                st.code(tok_generado, language="text")
+                st.caption("Copie este codigo y envieselo al administrador de la empresa. Esta vinculado exclusivamente a su RIF y fecha.")
+
+        if st.session_state.get("dev_auth", False):
                 fc1, fc2, fc3, fc4 = st.columns([2, 1, 1, 1])
                 busq_p = fc1.text_input("Buscar por puesto o usuario", key="usr_busq_deuda").strip().lower()
                 filtro_tv = fc2.selectbox("Tipo de Vehiculo", ["Todos", "Carro", "Moto"], key="usr_tv_deuda")
@@ -1860,6 +1944,58 @@ elif st.session_state.rol == "usuario":
                 conn.commit(); conn.close(); limpiar_caches(); st.success("Datos actualizados.")
 
 elif st.session_state.rol == "admin":
+    info_lic = evaluar_estado_licencia(cfg)
+    lic_suspendida = (info_lic["estado"] == "Suspendida")
+
+    if info_lic["estado"] == "Gracia":
+        st.warning(
+            f"⚠️ **Aviso de Licencia Administrativa:** Su suscripcion vencio el **{info_lic['vence']}** "
+            f"({info_lic['dias_atraso']} dias de atraso). Dispone de hasta 60 dias antes de pasar a Modo Solo Visualizacion."
+        )
+    elif lic_suspendida:
+        st.error(
+            f"🔒 **SERVICIO EN MODO SOLO VISUALIZACION (Licencia Vencida: {info_lic['vence']} — {info_lic['dias_atraso']} dias de atraso):** "
+            "Sus datos estan resguardados e intactos, pero las operaciones de aprobacion de cobranza, registro/edicion de gastos "
+            "y modificaciones estan suspendidas hasta regularizar el pago."
+        )
+        with st.container(border=True):
+            st.markdown("##### Activar Licencia de Uso")
+            ca1, ca2 = st.columns([3, 1])
+            cod_act_in = ca1.text_input(
+                "Ingrese el Codigo de Licencia de Activacion entregado por soporte:",
+                placeholder="Ej: 2027-03-20:A1B2C3D4E5F6",
+                key="inp_tok_lic_top"
+            )
+            if ca2.button("Activar Licencia", type="primary", use_container_width=True, key="btn_act_lic_top"):
+                ok_l, n_fecha, msg_l = validar_token_licencia(cod_act_in, cfg.get("rif", ""))
+                if ok_l:
+                    conn = get_conn()
+                    conn.execute("UPDATE configuracion SET licencia_vence = ?", (n_fecha,))
+                    conn.commit()
+                    conn.close()
+                    limpiar_caches()
+                    st.success(f"Licencia activada exitosamente hasta el {fmt_fecha(n_fecha)}.")
+                    st.rerun()
+                else:
+                    st.error(msg_l)
+
+        st.markdown("""
+        <style>
+        div[data-testid="stFormSubmitButton"] > button,
+        .stMainBlockContainer .stButton > button {
+            pointer-events: none !important;
+            opacity: 0.42 !important;
+            filter: grayscale(80%) !important;
+        }
+        div[class*="st-key-btn_act_lic"] button,
+        div[data-testid="stDownloadButton"] > button {
+            pointer-events: auto !important;
+            opacity: 1 !important;
+            filter: none !important;
+        }
+        </style>
+        """, unsafe_allow_html=True)
+
     sec_a = st.sidebar.radio("Modulos Administracion", ["Resumen y Reportes","Tasa BCV","Tarifas Carros y Motos","Puestos y Usuarios","Facturacion y Deudas","Validacion de Pagos","Gastos y Egresos","Nomina y RRHH","Estado de Resultado","Conciliacion Bancaria","Configuracion"])
 
     if sec_a == "Resumen y Reportes":
