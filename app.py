@@ -1850,7 +1850,7 @@ elif st.session_state.rol == "usuario":
                 conn.commit(); conn.close(); limpiar_caches(); st.success("Datos actualizados.")
 
 elif st.session_state.rol == "admin":
-    sec_a = st.sidebar.radio("Modulos Administracion", ["Resumen y Reportes","Tasa BCV","Tarifas Carros y Motos","Puestos y Usuarios","Facturacion y Deudas","Validacion de Pagos","Gastos y Egresos","Nomina y RRHH","Estado de Resultado","Movimientos Bancarios","Conciliacion Bancaria","Configuracion"])
+    sec_a = st.sidebar.radio("Modulos Administracion", ["Resumen y Reportes","Tasa BCV","Tarifas Carros y Motos","Puestos y Usuarios","Facturacion y Deudas","Validacion de Pagos","Gastos y Egresos","Nomina y RRHH","Estado de Resultado","Conciliacion Bancaria","Configuracion"])
 
     if sec_a == "Resumen y Reportes":
         res_u_list = cached_query(_mandante=get_mandante_activo(), sql="SELECT puesto, COALESCE(tipo_vehiculo,'Carro') AS tv, nombre, cedula, telefono, email, deuda_inicial_usd, saldo, saldo_usd FROM usuarios WHERE activo=1 ORDER BY saldo_usd DESC, puesto ASC")
@@ -2771,12 +2771,12 @@ elif st.session_state.rol == "admin":
     elif sec_a == "Estado de Resultado":
         render_estado_resultado_ui(cfg, key_pref="adm")
 
-    elif sec_a == "Movimientos Bancarios":
-        st.subheader("Gestion y Libro de Movimientos Bancarios")
+    elif sec_a == "Conciliacion Bancaria":
+        st.subheader("Conciliacion y Libro de Movimientos Bancarios")
         tbcv = float(cfg.get("tasa_bcv") or 1.0)
         bco_def = cfg.get("banco_receptor") or BANCOS_VENEZUELA[0]
 
-        def _parse_monto_bco(val):
+        def _parse_bs(val):
             s = str(val or "").strip()
             if not s or s.lower() == "nan": return 0.0
             neg = s.startswith("-") or (s.startswith("(") and s.endswith(")"))
@@ -2787,17 +2787,129 @@ elif st.session_state.rol == "admin":
             elif "," in s:
                 s = s.replace(".", "").replace(",", ".") if len(s.split(",")[-1]) == 2 else s.replace(",", "")
             try:
-                v = float(s)
-                return -v if neg else v
+                return -float(s) if neg else float(s)
             except Exception: return 0.0
 
-        tab_list, tab_imp, tab_man, tab_gas, tab_ed = st.tabs(["1. Libro de Movimientos", "2. Importar Extracto", "3. Registro Manual", "4. Enviar Debitos a Gastos", "5. Editar / Eliminar"])
+        def _norm_ref(val):
+            raw = str(val or "").strip().upper()
+            if raw.endswith(".0"): raw = raw[:-2]
+            digits = "".join(ch for ch in raw if ch.isdigit())
+            return digits if len(digits) >= 4 else "".join(ch for ch in raw if ch.isalnum())
 
-        with tab_list:
+        t_conc, t_lib, t_gas, t_ed = st.tabs([
+            "1. Importar y Conciliar Pagos",
+            "2. Libro y Registro Manual",
+            "3. Enviar Debitos a Gastos",
+            "4. Editar / Eliminar"
+        ])
+        with t_conc:
+            st.caption("Suba su estado de cuenta bancario (.xlsx / .csv) para cruzar pagos pendientes y guardar automaticamente todos los movimientos en el libro.")
+            fb = st.file_uploader("Estado de Cuenta Bancario (.xlsx / .csv)", type=["xlsx", "csv"], key="up_bco_concil")
+            if fb:
+                try:
+                    dfb = pd.read_csv(fb, dtype=str) if fb.name.lower().endswith(".csv") else pd.read_excel(fb, dtype=str)
+                except Exception as e:
+                    st.error(f"Error al leer archivo: {e}")
+                    dfb = pd.DataFrame()
+                if not dfb.empty:
+                    with st.expander("Vista previa del extracto", expanded=False):
+                        st.dataframe(dfb.head(8), use_container_width=True, hide_index=True)
+                    cols_b = list(dfb.columns)
+                    idx_ref = next((i for i, c in enumerate(cols_b) if any(k in str(c).lower() for k in ["ref", "doc", "comp", "oper", "nro"])), 0)
+                    idx_mto = next((i for i, c in enumerate(cols_b) if any(k in str(c).lower() for k in ["cred", "abon", "haber", "monto", "import", "valor", "depos"])), min(1, len(cols_b)-1))
+                    idx_fch = next((i for i, c in enumerate(cols_b) if any(k in str(c).lower() for k in ["fech", "date", "dia"])), 0)
+                    idx_dsc = next((i for i, c in enumerate(cols_b) if any(k in str(c).lower() for k in ["desc", "conc", "det", "mov"])), min(2, len(cols_b)-1))
+                    c1, c2, c3, c4 = st.columns([2, 2, 2, 1])
+                    cref = c1.selectbox("Columna Referencia", cols_b, index=idx_ref)
+                    cmto = c2.selectbox("Columna Monto / Abono (Bs.)", cols_b, index=idx_mto)
+                    cfch = c3.selectbox("Columna Fecha", ["(Ninguna)"] + cols_b, index=idx_fch + 1)
+                    tol_bs = c4.number_input("Tolerancia Bs.", min_value=0.0, value=0.50, step=0.10, format="%.2f")
+                    cdsc = st.selectbox("Columna Descripcion (Opcional)", ["(Ninguna)"] + cols_b, index=idx_dsc + 1)
+
+                    movs_banco = []
+                    conn_b = get_conn()
+                    cur_b = conn_b.cursor()
+                    ins_mb = 0
+                    for _i_row, row in dfb.iterrows():
+                        r_str = _norm_ref(row.get(cref, ""))
+                        m_raw = _parse_bs(row.get(cmto, 0))
+                        f_val = fmt_fecha(row.get(cfch, ""))[:10] if cfch != "(Ninguna)" else datetime.now().strftime("%d/%m/%Y")
+                        if not f_val: f_val = datetime.now().strftime("%d/%m/%Y")
+                        d_val = str(row.get(cdsc, "")).strip() if cdsc != "(Ninguna)" else "Extracto Bancario"
+                        if m_raw != 0 and (len(r_str) >= 4 or m_raw < 0):
+                            t_v = "Credito" if m_raw > 0 else "Debito"
+                            m_abs = round(abs(m_raw), 2)
+                            m_u = round(m_abs / tbcv, 2) if tbcv > 0 else 0.0
+                            per_v = f_val[3:10] if len(f_val) >= 10 and "/" in f_val else datetime.now().strftime("%m/%Y")
+                            ex_mb = cur_b.execute("SELECT id FROM movimientos_bancarios WHERE fecha=? AND TRIM(referencia)=TRIM(?) AND tipo=? AND ABS(monto_bs - ?) < 0.01 LIMIT 1", (f_val, r_str, t_v, m_abs)).fetchone()
+                            if not ex_mb:
+                                cur_b.execute("INSERT INTO movimientos_bancarios (fecha, periodo, banco, tipo, referencia, descripcion, monto_bs, monto_usd, tasa_aplicada) VALUES (?,?,?,?,?,?,?,?,?)", (f_val, fmt_periodo(per_v), bco_def, t_v, r_str, d_val, m_abs, m_u, tbcv))
+                                ins_mb += 1
+                        if len(r_str) >= 4 and m_raw > 0:
+                            movs_banco.append({"idx": _i_row, "ref": r_str, "monto": round(m_raw, 2), "fecha": f_val})
+                    conn_b.commit()
+                    pends = [dict(r) for r in conn_b.execute("SELECT p.*, u.nombre AS nu, u.email AS eu, COALESCE(u.tipo_vehiculo,'Carro') AS tv FROM pagos p LEFT JOIN usuarios u ON p.usuario_id=u.id WHERE p.estado='Pendiente' ORDER BY p.id ASC").fetchall()]
+                    conn_b.close()
+                    if ins_mb > 0:
+                        limpiar_caches()
+                        st.caption(f"Se guardaron {ins_mb} movimiento(s) nuevo(s) en el Libro Bancario.")
+
+                    st.info(f"Abonos validos en extracto: **{len(movs_banco)}** | Pagos pendientes: **{len(pends)}**")
+                    if not pends:
+                        st.success("No hay pagos pendientes por validar.")
+                    elif not movs_banco:
+                        st.warning("No se detectaron abonos positivos con referencia valida.")
+                    else:
+                        filas_match, usados_bco = [], set()
+                        for p in pends:
+                            rp = _norm_ref(p.get("referencia", ""))
+                            mp = round(float(p.get("monto") or 0), 2)
+                            cands = [mb for mb in movs_banco if mb["idx"] not in usados_bco and len(rp) >= 4 and (rp == mb["ref"] or (len(rp) >= 6 and len(mb["ref"]) >= 6 and (rp.endswith(mb["ref"]) or mb["ref"].endswith(rp) or rp in mb["ref"] or mb["ref"] in rp)))]
+                            if cands:
+                                mejor = min(cands, key=lambda x: abs(x["monto"] - mp))
+                                dif = round(mejor["monto"] - mp, 2)
+                                exacto = abs(dif) <= tol_bs
+                                if exacto: usados_bco.add(mejor["idx"])
+                                filas_match.append({"Aprobar": exacto, "ID": p["id"], "Resultado Match": "Exacto (Ref + Monto)" if exacto else "Ref coincide / Dif. Monto", "Puesto": f"{p['puesto']} ({p['tv']})", "Usuario": p.get("nu") or "", "Periodo": p["periodo"], "Ref. Reportada": str(p["referencia"]), "Ref. Banco": mejor["ref"], "Fecha Banco": mejor["fecha"], "Reportado Bs.": mp, "Banco Bs.": mejor["monto"], "Diferencia Bs.": dif, "USD": round(float(p.get("monto_usd") or 0), 2)})
+                            else:
+                                filas_match.append({"Aprobar": False, "ID": p["id"], "Resultado Match": "Sin coincidencia en extracto", "Puesto": f"{p['puesto']} ({p['tv']})", "Usuario": p.get("nu") or "", "Periodo": p["periodo"], "Ref. Reportada": str(p["referencia"]), "Ref. Banco": "-", "Fecha Banco": "-", "Reportado Bs.": mp, "Banco Bs.": 0.0, "Diferencia Bs.": -mp, "USD": round(float(p.get("monto_usd") or 0), 2)})
+                        df_res = pd.DataFrame(filas_match)
+                        k1, k2, k3 = st.columns(3)
+                        k1.metric("Coincidencia Exacta", int((df_res["Resultado Match"] == "Exacto (Ref + Monto)").sum()))
+                        k2.metric("Diferencia de Monto", int((df_res["Resultado Match"] == "Ref coincide / Dif. Monto").sum()))
+                        k3.metric("Sin Coincidencia", int((df_res["Resultado Match"] == "Sin coincidencia en extracto").sum()))
+                        solo_coinc = st.checkbox("Mostrar solo pagos con coincidencia en el banco", value=False)
+                        df_mostrar = df_res[df_res["Resultado Match"] != "Sin coincidencia en extracto"].copy() if solo_coinc else df_res.copy()
+                        df_solo_ver = df_mostrar.drop(columns=["Aprobar"], errors="ignore")
+                        st.dataframe(df_solo_ver, use_container_width=True, hide_index=True)
+                        st.info("Nota de Control Interno: Este modulo realiza el cruce y auditoria bancaria. Para aprobar o rechazar pagos de usuarios y emitir recibos, dirijase a 'Validacion de Pagos', donde vera estas mismas coincidencias en cada registro pendiente.")
+                        buf_c = io.BytesIO()
+                        with pd.ExcelWriter(buf_c, engine="openpyxl") as w: df_res.drop(columns=["Aprobar"], errors="ignore").to_excel(w, index=False, sheet_name="Conciliacion")
+                        st.download_button("Exportar Analisis de Conciliacion (.xlsx)", buf_c.getvalue(), f"Conciliacion_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+        with t_lib:
+            with st.expander("Registrar Movimiento Bancario Manual", expanded=False):
+                with st.form("f_mb_manual", clear_on_submit=True):
+                    m1, m2, m3 = st.columns(3)
+                    mfch = m1.date_input("Fecha", value=datetime.now(), format="DD/MM/YYYY")
+                    mper = m2.text_input("Periodo (MM/AAAA)", value=datetime.now().strftime("%m/%Y"))
+                    mtipo = m3.selectbox("Tipo", ["Credito", "Debito"])
+                    m4, m5, m6 = st.columns(3)
+                    mbco = m4.selectbox("Banco", BANCOS_VENEZUELA, index=BANCOS_VENEZUELA.index(bco_def) if bco_def in BANCOS_VENEZUELA else 0)
+                    mref = m5.text_input("Referencia").strip()
+                    mmto = m6.number_input("Monto (Bs.)", min_value=0.01, format="%.2f")
+                    mdsc = st.text_input("Descripcion / Concepto").strip()
+                    if st.form_submit_button("Guardar Movimiento Bancario", type="primary"):
+                        if not mdsc: st.error("Indique una descripcion.")
+                        else:
+                            m_usd = round(mmto / tbcv, 2) if tbcv > 0 else 0.0
+                            conn = get_conn()
+                            conn.execute("INSERT INTO movimientos_bancarios (fecha, periodo, banco, tipo, referencia, descripcion, monto_bs, monto_usd, tasa_aplicada) VALUES (?,?,?,?,?,?,?,?,?)", (mfch.strftime("%d/%m/%Y"), fmt_periodo(mper), mbco, mtipo, mref, mdsc, round(mmto, 2), m_usd, tbcv))
+                            conn.commit(); conn.close(); limpiar_caches(); st.success("Movimiento registrado."); st.rerun()
+
             movs_db = cached_query(_mandante=get_mandante_activo(), sql="SELECT * FROM movimientos_bancarios ORDER BY id DESC")
             f1, f2, f3 = st.columns([1.2, 1.2, 2])
             per_mb = f1.text_input("Periodo (MM/AAAA)", value=datetime.now().strftime("%m/%Y"), key="mb_per_f").strip()
-            tipo_mb = f2.selectbox("Tipo de Movimiento", ["Todos", "Credito", "Debito"], key="mb_tipo_f")
+            tipo_mb = f2.selectbox("Tipo", ["Todos", "Credito", "Debito"], key="mb_tipo_f")
             busq_mb = f3.text_input("Buscar referencia o descripcion", key="mb_q_f").strip().lower()
             filtrados = [m for m in movs_db if (not per_mb or fmt_periodo(per_mb) == fmt_periodo(m.get("periodo", ""))) and (tipo_mb == "Todos" or str(m.get("tipo", "")) == tipo_mb) and (not busq_mb or busq_mb in str(m.get("referencia", "")).lower() or busq_mb in str(m.get("descripcion", "")).lower())]
             tot_cred_bs = sum(float(x["monto_bs"] or 0) for x in filtrados if x["tipo"] == "Credito")
@@ -2807,8 +2919,8 @@ elif st.session_state.rol == "admin":
             k1, k2, k3, k4 = st.columns(4)
             k1.metric("Total Creditos (Bs.)", f"Bs. {tot_cred_bs:,.2f}")
             k2.metric("Total Debitos (Bs.)", f"Bs. {tot_deb_bs:,.2f}")
-            k3.metric("Saldo Neto Periodo (Bs.)", f"Bs. {neto_bco_bs:,.2f}")
-            k4.metric("Equivalente Neto (USD)", f"$ {neto_bco_usd:,.2f}")
+            k3.metric("Saldo Neto (Bs.)", f"Bs. {neto_bco_bs:,.2f}")
+            k4.metric("Equivalente (USD)", f"$ {neto_bco_usd:,.2f}")
             if filtrados:
                 df_mb = pd.DataFrame(filtrados).copy()
                 df_mb["fecha"] = df_mb["fecha"].apply(fmt_fecha)
@@ -2819,28 +2931,10 @@ elif st.session_state.rol == "admin":
                 with pd.ExcelWriter(b_xl, engine="openpyxl") as writer: df_mb[cols_ver].to_excel(writer, index=False, sheet_name="Movimientos_Bancarios")
                 st.download_button("Descargar Libro Bancario (.xlsx)", b_xl.getvalue(), f"Movimientos_Bancarios_{datetime.now().strftime('%Y%m%d')}.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
             else:
-                st.info("No hay movimientos bancarios registrados para los filtros aplicados.")
-        with tab_man:
-            with st.form("f_mb_manual", clear_on_submit=True):
-                m1, m2, m3 = st.columns(3)
-                mfch = m1.date_input("Fecha", value=datetime.now(), format="DD/MM/YYYY")
-                mper = m2.text_input("Periodo (MM/AAAA)", value=datetime.now().strftime("%m/%Y"))
-                mtipo = m3.selectbox("Tipo", ["Credito", "Debito"])
-                m4, m5, m6 = st.columns(3)
-                mbco = m4.selectbox("Banco", BANCOS_VENEZUELA, index=BANCOS_VENEZUELA.index(bco_def) if bco_def in BANCOS_VENEZUELA else 0)
-                mref = m5.text_input("Referencia").strip()
-                mmto = m6.number_input("Monto (Bs.)", min_value=0.01, format="%.2f")
-                mdsc = st.text_input("Descripcion / Concepto").strip()
-                if st.form_submit_button("Guardar Movimiento Bancario", type="primary"):
-                    if not mdsc: st.error("Indique una descripcion para el movimiento.")
-                    else:
-                        m_usd = round(mmto / tbcv, 2) if tbcv > 0 else 0.0
-                        conn = get_conn()
-                        conn.execute("INSERT INTO movimientos_bancarios (fecha, periodo, banco, tipo, referencia, descripcion, monto_bs, monto_usd, tasa_aplicada) VALUES (?,?,?,?,?,?,?,?,?)", (mfch.strftime("%d/%m/%Y"), fmt_periodo(mper), mbco, mtipo, mref, mdsc, round(mmto, 2), m_usd, tbcv))
-                        conn.commit(); conn.close(); limpiar_caches(); st.success("Movimiento bancario registrado."); st.rerun()
+                st.info("No hay movimientos bancarios registrados para estos filtros.")
 
-        with tab_gas:
-            st.caption("Transfiera comisiones bancarias o cargos registrados como Debito directamente al modulo de Gastos y Egresos.")
+        with t_gas:
+            st.caption("Transfiera comisiones bancarias o cargos registrados como Debito directamente a Gastos y Egresos.")
             debs_pend = cached_query(_mandante=get_mandante_activo(), sql="SELECT * FROM movimientos_bancarios WHERE tipo='Debito' AND (gasto_id IS NULL OR gasto_id=0) ORDER BY id DESC")
             if debs_pend:
                 cat_def_mb = st.selectbox("Categoria de Gasto por Defecto", CATEGORIAS_GASTO, index=CATEGORIAS_GASTO.index("Impuestos y Comisiones Bancarias") if "Impuestos y Comisiones Bancarias" in CATEGORIAS_GASTO else 0)
@@ -2860,7 +2954,7 @@ elif st.session_state.rol == "admin":
             else:
                 st.info("No hay debitos bancarios pendientes por enviar a Gastos y Egresos.")
 
-        with tab_ed:
+        with t_ed:
             movs_ed = cached_query(_mandante=get_mandante_activo(), sql="SELECT * FROM movimientos_bancarios ORDER BY id DESC LIMIT 200")
             if movs_ed:
                 ops_mb = {f"#{x['id']} | {fmt_fecha(x['fecha'])} | {x['tipo']} | Ref: {x['referencia']} | Bs. {float(x['monto_bs']):,.2f} - {str(x['descripcion'])[:30]}": x for x in movs_ed}
@@ -2886,169 +2980,6 @@ elif st.session_state.rol == "admin":
             else:
                 st.info("No hay movimientos registrados para editar.")
 
-    elif sec_a == "Conciliacion Bancaria":
-        st.subheader("Conciliacion Bancaria Inteligente (Cruce por Referencia y Monto)")
-        origen_cb = st.radio("Fuente de Datos Bancarios", ["Usar Libro de Movimientos Bancarios (Ya importados)", "Subir Archivo Excel/CSV puntual"], horizontal=True)
-        if origen_cb == "Usar Libro de Movimientos Bancarios (Ya importados)":
-            tol_mb = st.number_input("Tolerancia Bs.", min_value=0.0, value=0.50, step=0.10, format="%.2f", key="tol_mb_concil")
-            conn = get_conn()
-            movs_bco = [dict(r) for r in conn.execute("SELECT * FROM movimientos_bancarios WHERE tipo='Credito' AND conciliado=0 ORDER BY id ASC").fetchall()]
-            pends = [dict(r) for r in conn.execute("SELECT p.*, u.nombre AS nu, u.email AS eu, COALESCE(u.tipo_vehiculo,'Carro') AS tv FROM pagos p LEFT JOIN usuarios u ON p.usuario_id=u.id WHERE p.estado='Pendiente' ORDER BY p.id ASC").fetchall()]
-            conn.close()
-            st.info(f"Creditos sin conciliar en Libro Bancario: **{len(movs_bco)}** | Pagos pendientes: **{len(pends)}**")
-            if not pends:
-                st.success("No hay pagos pendientes por validar.")
-            elif not movs_bco:
-                st.warning("No hay creditos sin conciliar en Movimientos Bancarios. Importe un extracto en ese modulo o cambie a 'Subir Archivo Excel/CSV puntual'.")
-            else:
-                def _nref_cb(v):
-                    raw = str(v or "").strip().upper()
-                    digs = "".join(ch for ch in raw if ch.isdigit())
-                    return digs if len(digs) >= 4 else "".join(ch for ch in raw if ch.isalnum())
-                filas_m, usados_m = [], set()
-                for p in pends:
-                    rp = _nref_cb(p.get("referencia", ""))
-                    mp = round(float(p.get("monto") or 0), 2)
-                    cands = [mb for mb in movs_bco if mb["id"] not in usados_m and len(rp) >= 4 and (rp == _nref_cb(mb["referencia"]) or (len(rp) >= 6 and len(_nref_cb(mb["referencia"])) >= 6 and (rp.endswith(_nref_cb(mb["referencia"])) or _nref_cb(mb["referencia"]).endswith(rp) or rp in _nref_cb(mb["referencia"]) or _nref_cb(mb["referencia"]) in rp)))]
-                    if cands:
-                        best = min(cands, key=lambda x: abs(float(x["monto_bs"] or 0) - mp))
-                        dif = round(float(best["monto_bs"] or 0) - mp, 2)
-                        ex = abs(dif) <= tol_mb
-                        if ex: usados_m.add(best["id"])
-                        filas_m.append({"Aprobar": ex, "ID": p["id"], "Resultado Match": "Exacto (Ref + Monto)" if ex else "Ref coincide / Dif. Monto", "Puesto": f"{p['puesto']} ({p['tv']})", "Usuario": p.get("nu") or "", "Periodo": p["periodo"], "Ref. Reportada": str(p["referencia"]), "Ref. Banco": str(best["referencia"]), "Fecha Banco": fmt_fecha(best["fecha"]), "Reportado Bs.": mp, "Banco Bs.": round(float(best["monto_bs"] or 0), 2), "Diferencia Bs.": dif, "USD": round(float(p.get("monto_usd") or 0), 2)})
-                    else:
-                        filas_m.append({"Aprobar": False, "ID": p["id"], "Resultado Match": "Sin coincidencia en extracto", "Puesto": f"{p['puesto']} ({p['tv']})", "Usuario": p.get("nu") or "", "Periodo": p["periodo"], "Ref. Reportada": str(p["referencia"]), "Ref. Banco": "-", "Fecha Banco": "-", "Reportado Bs.": mp, "Banco Bs.": 0.0, "Diferencia Bs.": -mp, "USD": round(float(p.get("monto_usd") or 0), 2)})
-                df_res_mb = pd.DataFrame(filas_m)
-                k1, k2, k3 = st.columns(3)
-                k1.metric("Coincidencia Exacta", int((df_res_mb["Resultado Match"] == "Exacto (Ref + Monto)").sum()))
-                k2.metric("Diferencia de Monto", int((df_res_mb["Resultado Match"] == "Ref coincide / Dif. Monto").sum()))
-                k3.metric("Sin Coincidencia", int((df_res_mb["Resultado Match"] == "Sin coincidencia en extracto").sum()))
-                df_ed_mb = st.data_editor(df_res_mb, use_container_width=True, hide_index=True, disabled=["ID", "Resultado Match", "Puesto", "Usuario", "Periodo", "Ref. Reportada", "Ref. Banco", "Fecha Banco", "Reportado Bs.", "Banco Bs.", "Diferencia Bs.", "USD"])
-                ids_ap_mb = df_ed_mb[df_ed_mb["Aprobar"] == True]["ID"].tolist()
-                b1, b2 = st.columns([2, 1])
-                if b1.button(f"Aprobar {len(ids_ap_mb)} Pago(s) y Enviar Recibos", type="primary", disabled=len(ids_ap_mb) == 0, key="btn_ap_mb_concil", use_container_width=True):
-                    ok_c, errs = 0, []
-                    prog = st.progress(0)
-                    for idx_p, pid_s in enumerate(ids_ap_mb):
-                        ok_a, msg_a = aprobar_pago(int(pid_s), cfg)
-                        if ok_a: ok_c += 1
-                        else: errs.append(f"ID #{pid_s}: {msg_a}")
-                        prog.progress((idx_p + 1) / len(ids_ap_mb))
-                    limpiar_caches()
-                    st.success(f"Conciliacion completada: {ok_c} pago(s) aprobados y conciliados en Libro Bancario.")
-                    if errs: st.warning(" | ".join(errs))
-                    st.rerun()
-                buf_cm = io.BytesIO()
-                with pd.ExcelWriter(buf_cm, engine="openpyxl") as w: df_res_mb.to_excel(w, index=False, sheet_name="Conciliacion_Libro")
-                b2.download_button("Exportar Resultado (.xlsx)", buf_cm.getvalue(), f"Conciliacion_Libro_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", use_container_width=True)
-            fb = None
-        else:
-            st.caption("Suba su estado de cuenta bancario (.xlsx / .csv) para cruzar referencias y montos antes de aprobar.")
-            fb = st.file_uploader("Estado de Cuenta Bancario (.xlsx / .csv)", type=["xlsx", "csv"], key="up_bco_concil")
-        if fb:
-            try:
-                dfb = pd.read_csv(fb, dtype=str) if fb.name.lower().endswith(".csv") else pd.read_excel(fb, dtype=str)
-            except Exception as e:
-                st.error(f"Error al leer archivo: {e}")
-                dfb = pd.DataFrame()
-            if not dfb.empty:
-                with st.expander("Vista previa del extracto", expanded=False):
-                    st.dataframe(dfb.head(8), use_container_width=True, hide_index=True)
-                cols_b = list(dfb.columns)
-                idx_ref = next((i for i, c in enumerate(cols_b) if any(k in str(c).lower() for k in ["ref", "doc", "comp", "oper", "nro"])), 0)
-                idx_mto = next((i for i, c in enumerate(cols_b) if any(k in str(c).lower() for k in ["cred", "abon", "haber", "monto", "import", "valor", "depos"])), min(1, len(cols_b)-1))
-                idx_fch = next((i for i, c in enumerate(cols_b) if any(k in str(c).lower() for k in ["fech", "date", "dia"])), 0)
-                c1, c2, c3, c4 = st.columns([2, 2, 2, 1])
-                cref = c1.selectbox("Columna Referencia", cols_b, index=idx_ref)
-                cmto = c2.selectbox("Columna Monto / Abono (Bs.)", cols_b, index=idx_mto)
-                cfch = c3.selectbox("Columna Fecha (Opcional)", ["(Ninguna)"] + cols_b, index=idx_fch + 1)
-                tol_bs = c4.number_input("Tolerancia Bs.", min_value=0.0, value=0.50, step=0.10, format="%.2f")
-                def _parse_bs(val):
-                    s = str(val or "").strip()
-                    if not s or s.lower() == "nan": return 0.0
-                    neg = s.startswith("-") or (s.startswith("(") and s.endswith(")"))
-                    s = "".join(ch for ch in s if ch.isdigit() or ch in ".,")
-                    if not s: return 0.0
-                    if "," in s and "." in s:
-                        s = s.replace(".", "").replace(",", ".") if s.rfind(",") > s.rfind(".") else s.replace(",", "")
-                    elif "," in s:
-                        s = s.replace(".", "").replace(",", ".") if len(s.split(",")[-1]) == 2 else s.replace(",", "")
-                    try:
-                        return -float(s) if neg else float(s)
-                    except Exception: return 0.0
-
-                def _norm_ref(val):
-                    raw = str(val or "").strip().upper()
-                    if raw.endswith(".0"): raw = raw[:-2]
-                    digits = "".join(ch for ch in raw if ch.isdigit())
-                    return digits if len(digits) >= 4 else "".join(ch for ch in raw if ch.isalnum())
-
-                movs_banco = []
-                for _i_row, row in dfb.iterrows():
-                    r_str = _norm_ref(row.get(cref, ""))
-                    m_val = _parse_bs(row.get(cmto, 0))
-                    f_val = str(row.get(cfch, "")).strip() if cfch != "(Ninguna)" else ""
-                    if len(r_str) >= 4 and m_val > 0:
-                        movs_banco.append({"idx": _i_row, "ref": r_str, "monto": round(m_val, 2), "fecha": f_val})
-
-                conn = get_conn()
-                pends = [dict(r) for r in conn.execute("SELECT p.*, u.nombre AS nu, u.email AS eu, COALESCE(u.tipo_vehiculo,'Carro') AS tv FROM pagos p LEFT JOIN usuarios u ON p.usuario_id=u.id WHERE p.estado='Pendiente' ORDER BY p.id ASC").fetchall()]
-                conn.close()
-                st.info(f"Abonos validos en extracto: **{len(movs_banco)}** | Pagos pendientes: **{len(pends)}**")
-                if not pends:
-                    st.success("No hay pagos pendientes por validar.")
-                elif not movs_banco:
-                    st.warning("No se detectaron abonos positivos con referencia valida. Verifique las columnas.")
-                else:
-                    filas_match = []
-                    usados_bco = set()
-                    for p in pends:
-                        rp = _norm_ref(p.get("referencia", ""))
-                        mp = round(float(p.get("monto") or 0), 2)
-                        cands = [
-                            mb for mb in movs_banco
-                            if mb["idx"] not in usados_bco and len(rp) >= 4 and (
-                                rp == mb["ref"] or (
-                                    len(rp) >= 6 and len(mb["ref"]) >= 6 and (
-                                        rp.endswith(mb["ref"]) or mb["ref"].endswith(rp) or rp in mb["ref"] or mb["ref"] in rp
-                                    )
-                                )
-                            )
-                        ]
-                        if cands:
-                            mejor = min(cands, key=lambda x: abs(x["monto"] - mp))
-                            dif = round(mejor["monto"] - mp, 2)
-                            exacto = abs(dif) <= tol_bs
-                            if exacto:
-                                usados_bco.add(mejor["idx"])
-                            filas_match.append({"Aprobar": exacto, "ID": p["id"], "Resultado Match": "Exacto (Ref + Monto)" if exacto else "Ref coincide / Dif. Monto", "Puesto": f"{p['puesto']} ({p['tv']})", "Usuario": p.get("nu") or "", "Periodo": p["periodo"], "Ref. Reportada": str(p["referencia"]), "Ref. Banco": mejor["ref"], "Fecha Banco": mejor["fecha"], "Reportado Bs.": mp, "Banco Bs.": mejor["monto"], "Diferencia Bs.": dif, "USD": round(float(p.get("monto_usd") or 0), 2)})
-                        else:
-                            filas_match.append({"Aprobar": False, "ID": p["id"], "Resultado Match": "Sin coincidencia en extracto", "Puesto": f"{p['puesto']} ({p['tv']})", "Usuario": p.get("nu") or "", "Periodo": p["periodo"], "Ref. Reportada": str(p["referencia"]), "Ref. Banco": "-", "Fecha Banco": "-", "Reportado Bs.": mp, "Banco Bs.": 0.0, "Diferencia Bs.": -mp, "USD": round(float(p.get("monto_usd") or 0), 2)})
-                    df_res = pd.DataFrame(filas_match)
-                    k1, k2, k3 = st.columns(3)
-                    k1.metric("Coincidencia Exacta", int((df_res["Resultado Match"] == "Exacto (Ref + Monto)").sum()))
-                    k2.metric("Diferencia de Monto", int((df_res["Resultado Match"] == "Ref coincide / Dif. Monto").sum()))
-                    k3.metric("Sin Coincidencia", int((df_res["Resultado Match"] == "Sin coincidencia en extracto").sum()))
-                    solo_coinc = st.checkbox("Mostrar solo pagos con coincidencia en el banco", value=False)
-                    df_mostrar = df_res[df_res["Resultado Match"] != "Sin coincidencia en extracto"].copy() if solo_coinc else df_res.copy()
-                    df_edit = st.data_editor(df_mostrar, use_container_width=True, hide_index=True, disabled=["ID", "Resultado Match", "Puesto", "Usuario", "Periodo", "Ref. Reportada", "Ref. Banco", "Fecha Banco", "Reportado Bs.", "Banco Bs.", "Diferencia Bs.", "USD"])
-                    ids_ap = df_edit[df_edit["Aprobar"] == True]["ID"].tolist()
-                    b1, b2 = st.columns([2, 1])
-                    if b1.button(f"Aprobar {len(ids_ap)} Pago(s) y Enviar Recibos", type="primary", disabled=len(ids_ap) == 0, use_container_width=True):
-                        ok_c, errs = 0, []
-                        prog = st.progress(0)
-                        for idx_p, pid_s in enumerate(ids_ap):
-                            ok_a, msg_a = aprobar_pago(int(pid_s), cfg)
-                            if ok_a: ok_c += 1
-                            else: errs.append(f"ID #{pid_s}: {msg_a}")
-                            prog.progress((idx_p + 1) / len(ids_ap))
-                        limpiar_caches()
-                        st.success(f"Conciliacion completada: {ok_c} pago(s) aprobados y recibos enviados.")
-                        if errs: st.warning(" | ".join(errs))
-                        st.rerun()
-                    buf_c = io.BytesIO()
-                    with pd.ExcelWriter(buf_c, engine="openpyxl") as w: df_res.to_excel(w, index=False, sheet_name="Conciliacion")
-                    b2.download_button("Exportar Resultado (.xlsx)", buf_c.getvalue(), f"Conciliacion_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", use_container_width=True)
     elif sec_a == "Configuracion":
         with st.form("f_cfg"):
             c1, c2 = st.columns(2)
