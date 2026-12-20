@@ -1659,13 +1659,26 @@ elif st.session_state.rol == "admin":
             with pd.ExcelWriter(buf_xl, engine="openpyxl") as writer:
                 df_ver_tot.to_excel(writer, index=False, sheet_name="Cobranza")
             if st.button("Sincronizar Todos los Saldos con Tasa BCV Actual"):
+                tasa_sync = float(cfg.get("tasa_bcv") or 1.0)
                 conn = get_conn()
-                all_u = [r["id"] for r in conn.execute("SELECT id FROM usuarios").fetchall()]
+                cur = conn.cursor()
+                cur.execute("UPDATE usuarios SET deuda_inicial = ROUND(COALESCE(deuda_inicial_usd, 0) * ?, 2) WHERE COALESCE(deuda_inicial_usd, 0) > 0", (tasa_sync,))
+                all_u = cur.execute("SELECT id, COALESCE(deuda_inicial_usd, 0) AS dini_u FROM usuarios").fetchall()
+                for u_row_s in all_u:
+                    uid_x = u_row_s["id"]
+                    c_u = cur.execute("SELECT COALESCE(SUM(monto_usd), 0) AS tusd FROM mensualidades WHERE usuario_id = ?", (uid_x,)).fetchone()
+                    a_u = cur.execute("SELECT COALESCE(SUM(monto_usd), 0) AS pusd FROM pagos WHERE usuario_id = ? AND estado = 'Aprobado'", (uid_x,)).fetchone()
+                    s_usd_n = round(float(u_row_s["dini_u"]) + float(c_u["tusd"]) - float(a_u["pusd"]), 2)
+                    if abs(s_usd_n) <= 0.02:
+                        s_usd_n = 0.0
+                        s_bs_n = 0.0
+                    else:
+                        s_bs_n = round(s_usd_n * tasa_sync, 2)
+                    cur.execute("UPDATE usuarios SET saldo = ?, saldo_usd = ? WHERE id = ?", (s_bs_n, s_usd_n, uid_x))
+                conn.commit()
                 conn.close()
-                for uid_x in all_u:
-                    recalcular_saldo_usuario(uid_x)
                 limpiar_caches()
-                st.success("Todos los saldos fueron sincronizados.")
+                st.success(f"Todos los saldos fueron sincronizados a tasa Bs. {tasa_sync:,.2f} / USD.")
                 st.rerun()
 
             dl_a1, dl_a2 = st.columns(2)
