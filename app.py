@@ -2496,7 +2496,62 @@ elif st.session_state.rol == "admin":
                 k2.metric("Prestaciones Art. 142", f"Bs. {max(c['pg'], c['pr']):,.2f}")
                 k3.metric("Vacaciones + Bono", f"Bs. {c['tv']:,.2f}", f"{c['dv']} dias")
                 st.write(f"Garantia ({c['dg']}d): Bs. {c['pg']:,.2f} | Retroactivo: Bs. {c['pr']:,.2f} | Vacaciones ({c['dv']}d): Bs. {c['mv']:,.2f} | Bono Vac. ({c['dbv']}d): Bs. {c['mbv']:,.2f}")
-                st.download_button("Descargar Recibo de Vacaciones (PDF con QR)", generar_recibo_vacaciones_pdf(el, c, tbcv, cfg), f"Vacaciones_{el['cedula']}.pdf", "application/pdf", key="dl_vac_qr")
+
+                st.divider()
+                st.markdown("#### Programacion y Liquidacion de Vacaciones")
+                dv_l, dbv_l = max(int(c["dv"]), 15), max(int(c["dbv"]), 15)
+                snd_l = ((float(el["sueldo_base_usd"]) + float(el["bono_usd"])) * tbcv) / 30.0
+                mv_l, mbv_l = round(dv_l * snd_l, 2), round(dbv_l * snd_l, 2)
+                tv_bs = round(mv_l + mbv_l, 2)
+                tv_usd = round(tv_bs / tbcv, 2) if tbcv > 0 else 0.0
+
+                fv1, fv2, fv3 = st.columns(3)
+                f_sal = fv1.date_input("Dia de Inicio / Disfrute", value=datetime.now(), format="DD/MM/YYYY", key=f"f_vi_{el['id']}")
+                f_ic, f_rc = calcular_fechas_vacaciones(f_sal, dv_l)
+                f_reg = fv2.date_input("Dia de Regreso / Reintegro", value=f_rc, format="DD/MM/YYYY", key=f"f_vr_{el['id']}")
+                anio_s = max(int(c["anios"]), 1)
+                fv3.metric("Periodo Vacacional", f"Ano {anio_s}", f"{dv_l} habiles + {dbv_l} bono")
+
+                st.info(f"**Disfrute:** {f_ic.strftime('%d/%m/%Y')} | **Regreso:** {f_reg.strftime('%d/%m/%Y')} | **Total a Liquidar:** Bs. {tv_bs:,.2f} ($ {tv_usd:,.2f} USD)")
+
+                with st.form(f"frm_lv_{el['id']}"):
+                    rg_v = st.checkbox("Registrar liquidacion en Gastos y Egresos", value=True)
+                    if st.form_submit_button("Liquidar Vacaciones y Emitir Recibo", type="primary"):
+                        conn = get_conn(); cur = conn.cursor()
+                        dup = cur.execute("SELECT id FROM vacaciones_liquidadas WHERE cedula=? AND anio_servicio=?", (el["cedula"], anio_s)).fetchone()
+                        if dup:
+                            conn.close()
+                            st.warning(f"Ya existe VAC-{dup[0]:04d} para {el['nombre']} (Ano {anio_s}). Eliminala abajo si deseas reemitirla.")
+                        else:
+                            fh_e, per_e = datetime.now().strftime("%d/%m/%Y"), datetime.now().strftime("%m/%Y")
+                            fi_s, fr_s = f_ic.strftime("%d/%m/%Y"), f_reg.strftime("%d/%m/%Y")
+                            cur.execute(
+                                "INSERT INTO vacaciones_liquidadas (empleado_id,cedula,nombre,cargo,anio_servicio,dias_disfrute,dias_bono,fecha_inicio,fecha_regreso,fecha_emision,tasa_bcv,monto_vac_bs,monto_bono_bs,total_bs,total_usd) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                                (el["id"], el["cedula"], el["nombre"], el["cargo"], anio_s, dv_l, dbv_l, fi_s, fr_s, fh_e, tbcv, mv_l, mbv_l, tv_bs, tv_usd)
+                            )
+                            if rg_v and tv_bs > 0:
+                                cur.execute(
+                                    "INSERT INTO gastos (fecha,periodo,categoria,descripcion,proveedor,metodo_pago,referencia,moneda,monto,monto_usd,tasa_aplicada) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                                    (fh_e, per_e, "Vigilancia y Seguridad", f"Liquidacion Vacaciones Ano {anio_s} ({fi_s} al {fr_s}) - {el['nombre']}", el["nombre"], "Transferencia", "", "BS", tv_bs, tv_usd, tbcv)
+                                )
+                            conn.commit(); conn.close(); limpiar_caches()
+                            st.success(f"Vacaciones liquidadas para {el['nombre']}.")
+                            st.rerun()
+
+                liqs = cached_query(_mandante=get_mandante_activo(), sql="SELECT * FROM vacaciones_liquidadas ORDER BY id DESC LIMIT 30")
+                if liqs:
+                    st.markdown("#### Liquidaciones de Vacaciones Emitidas")
+                    for lq in liqs:
+                        lc1, lc2, lc3 = st.columns([4, 1, 1])
+                        lc1.write(f"**VAC-{lq['id']:04d}** | {lq['nombre']} ({lq['cedula']}) | Ano {lq['anio_servicio']} | Disfrute: **{lq['fecha_inicio']}** | Regreso: **{lq['fecha_regreso']}** | **Bs. {float(lq['total_bs']):,.2f}**")
+                        emp_l = {"nombre": lq["nombre"], "cedula": lq["cedula"], "cargo": lq["cargo"], "fecha_ingreso": el.get("fecha_ingreso", "")}
+                        clc_l = {"anios": lq["anio_servicio"], "meses": 0, "dias": 0, "dv": lq["dias_disfrute"], "dbv": lq["dias_bono"], "mv": lq["monto_vac_bs"], "mbv": lq["monto_bono_bs"], "tv": lq["total_bs"]}
+                        lc2.download_button("PDF", generar_recibo_vacaciones_pdf(emp_l, clc_l, float(lq["tasa_bcv"] or tbcv), cfg, lq["fecha_inicio"], lq["fecha_regreso"], lq["id"]), f"Vacaciones_{lq['cedula']}_{lq['id']}.pdf", "application/pdf", key=f"dl_v_{lq['id']}")
+                        if lc3.button("Eliminar", key=f"del_v_{lq['id']}"):
+                            conn = get_conn()
+                            conn.execute("DELETE FROM vacaciones_liquidadas WHERE id=?", (lq["id"],))
+                            conn.commit(); conn.close(); limpiar_caches()
+                            st.rerun()
 
     elif sec_a == "Estado de Resultado":
         render_estado_resultado_ui(cfg, key_pref="adm")
