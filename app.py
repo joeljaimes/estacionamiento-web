@@ -1533,8 +1533,11 @@ elif st.session_state.rol == "usuario":
                 s_bs_item = round(float(x["saldo"] or 0), 2)
                 s_usd_item = round(float(x["saldo_usd"] or 0), 2)
                 tasa_item = round(s_bs_item / s_usd_item, 2) if s_usd_item > 0 else tasa_bcv_act
+                _p_usr_fmt = str(x["puesto"]).strip()
+                if _p_usr_fmt.isdigit():
+                    _p_usr_fmt = _p_usr_fmt.zfill(3)
                 filas_deuda.append({
-                    "Puesto": x["puesto"],
+                    "Puesto": _p_usr_fmt,
                     "Vehiculo": x["tv"],
                     "Usuario": nom_mostrar,
                     "Meses Vencidos": int(x.get("meses_pend") or 0),
@@ -1653,14 +1656,11 @@ elif st.session_state.rol == "admin":
                     df_ver = df_ver.iloc[sorted(range(len(df_ver)), key=lambda i: _key_puesto_adm(df_ver.iloc[i]))].reset_index(drop=True)
                 elif orden_adm == "Puesto (Descendente)":
                     df_ver = df_ver.iloc[sorted(range(len(df_ver)), key=lambda i: _key_puesto_adm(df_ver.iloc[i]), reverse=True)].reset_index(drop=True)
-                def _fmt_puesto_ord(val):
-                    s = str(val).strip()
-                    return s.zfill(3) if s.isdigit() else s
-                df_ver["Puesto"] = df_ver["Puesto"].apply(_fmt_puesto_ord)
                 elif orden_adm == "Saldo USD (Mayor a menor)":
                     df_ver = df_ver.sort_values(by=["Saldo USD", "Puesto"], ascending=[False, True]).reset_index(drop=True)
                 elif orden_adm == "Saldo USD (Menor a mayor)":
                     df_ver = df_ver.sort_values(by=["Saldo USD", "Puesto"], ascending=[True, True]).reset_index(drop=True)
+                df_ver["Puesto"] = df_ver["Puesto"].apply(lambda val: str(val).strip().zfill(3) if str(val).strip().isdigit() else str(val).strip())
             if ocultar_nom_adm:
                 df_ver["Usuario"] = "Reservado"
             tot_ini_usd = round(float(df_ver["Deuda Ini USD"].sum()), 2) if not df_ver.empty else 0.0
