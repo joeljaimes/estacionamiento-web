@@ -2980,17 +2980,55 @@ elif st.session_state.rol == "admin":
                     if st.form_submit_button("Guardar Movimiento Bancario", type="primary"):
                         if not mdsc: st.error("Indique una descripcion.")
                         else:
-                            m_usd = round(mmto / tbcv, 2) if tbcv > 0 else 0.0
+                            f_man_str = mfch.strftime("%d/%m/%Y")
+                            ref_norm_m = _norm_ref(mref)
+                            m_abs_m = round(mmto, 2)
                             conn = get_conn()
-                            conn.execute("INSERT INTO movimientos_bancarios (fecha, periodo, banco, tipo, referencia, descripcion, monto_bs, monto_usd, tasa_aplicada) VALUES (?,?,?,?,?,?,?,?,?)", (mfch.strftime("%d/%m/%Y"), fmt_periodo(mper), mbco, mtipo, mref, mdsc, round(mmto, 2), m_usd, tbcv))
-                            conn.commit(); conn.close(); limpiar_caches(); st.success("Movimiento registrado."); st.rerun()
+                            dup_m = None
+                            if len(ref_norm_m) >= 4:
+                                dup_m = conn.execute(
+                                    "SELECT id, fecha, conciliado, pago_id FROM movimientos_bancarios WHERE tipo=? AND TRIM(referencia)=TRIM(?) AND ABS(monto_bs - ?) < 0.01 LIMIT 1",
+                                    (mtipo, ref_norm_m, m_abs_m)
+                                ).fetchone()
+                            if not dup_m:
+                                dup_m = conn.execute(
+                                    "SELECT id, fecha, conciliado, pago_id FROM movimientos_bancarios WHERE fecha=? AND tipo=? AND TRIM(referencia)=TRIM(?) AND ABS(monto_bs - ?) < 0.01 LIMIT 1",
+                                    (f_man_str, mtipo, mref, m_abs_m)
+                                ).fetchone()
+                            if dup_m:
+                                conn.close()
+                                msg_conc = f" (Ya conciliada con Pago #{dup_m['pago_id']})" if dup_m["pago_id"] else (" (Ya conciliada anteriormente)" if int(dup_m["conciliado"] or 0) == 1 else "")
+                                st.warning(f"Control de Duplicidad: Ya existe el movimiento #{dup_m['id']} del {fmt_fecha(dup_m['fecha'])} por Bs. {m_abs_m:,.2f} con esa referencia{msg_conc}.")
+                            else:
+                                m_usd = round(mmto / tbcv, 2) if tbcv > 0 else 0.0
+                                conn.execute("INSERT INTO movimientos_bancarios (fecha, periodo, banco, tipo, referencia, descripcion, monto_bs, monto_usd, tasa_aplicada) VALUES (?,?,?,?,?,?,?,?,?)", (f_man_str, fmt_periodo(mper), mbco, mtipo, ref_norm_m if len(ref_norm_m) >= 4 else mref, mdsc, m_abs_m, m_usd, tbcv))
+                                conn.commit(); conn.close(); limpiar_caches(); st.success("Movimiento registrado correctamente."); st.rerun()
 
             movs_db = cached_query(_mandante=get_mandante_activo(), sql="SELECT * FROM movimientos_bancarios ORDER BY id DESC")
             f1, f2, f3 = st.columns([1.2, 1.2, 2])
             per_mb = f1.text_input("Periodo (MM/AAAA)", value=datetime.now().strftime("%m/%Y"), key="mb_per_f").strip()
             tipo_mb = f2.selectbox("Tipo", ["Todos", "Credito", "Debito"], key="mb_tipo_f")
             busq_mb = f3.text_input("Buscar referencia o descripcion", key="mb_q_f").strip().lower()
-            filtrados = [m for m in movs_db if (not per_mb or fmt_periodo(per_mb) == fmt_periodo(m.get("periodo", ""))) and (tipo_mb == "Todos" or str(m.get("tipo", "")) == tipo_mb) and (not busq_mb or busq_mb in str(m.get("referencia", "")).lower() or busq_mb in str(m.get("descripcion", "")).lower())]
+            rf1, rf2, rf3 = st.columns([1, 1.2, 1.2])
+            usar_rango_mb = rf1.checkbox("Filtrar por rango de fechas", value=False, key="mb_chk_rango")
+            f_desde_mb = rf2.date_input("Desde", value=datetime.now().replace(day=1), format="DD/MM/YYYY", disabled=not usar_rango_mb, key="mb_f_desde")
+            f_hasta_mb = rf3.date_input("Hasta", value=datetime.now(), format="DD/MM/YYYY", disabled=not usar_rango_mb, key="mb_f_hasta")
+
+            def _en_rango_mb(f_str):
+                if not usar_rango_mb: return True
+                try:
+                    dt_m = datetime.strptime(fmt_fecha(f_str)[:10], "%d/%m/%Y").date()
+                    return f_desde_mb <= dt_m <= f_hasta_mb
+                except Exception:
+                    return False
+
+            filtrados = [
+                m for m in movs_db
+                if (usar_rango_mb or not per_mb or fmt_periodo(per_mb) == fmt_periodo(m.get("periodo", "")))
+                and _en_rango_mb(m.get("fecha", ""))
+                and (tipo_mb == "Todos" or str(m.get("tipo", "")) == tipo_mb)
+                and (not busq_mb or busq_mb in str(m.get("referencia", "")).lower() or busq_mb in str(m.get("descripcion", "")).lower())
+            ]
             tot_cred_bs = sum(float(x["monto_bs"] or 0) for x in filtrados if x["tipo"] == "Credito")
             tot_deb_bs = sum(float(x["monto_bs"] or 0) for x in filtrados if x["tipo"] == "Debito")
             neto_bco_bs = round(tot_cred_bs - tot_deb_bs, 2)
