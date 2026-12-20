@@ -1703,7 +1703,7 @@ if st.session_state.rol is None:
                 conn_m.close()
                 if um and verificar_clave(k_mov, um["clave"]):
                     st.session_state.rol = "usuario"
-                    st.session_state.usuario_data = dict(um)
+                    st.session_state.usuario_actual = um["id"]
                     st.rerun()
                 else:
                     st.error("Puesto o clave incorrecta.")
