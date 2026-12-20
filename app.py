@@ -1174,7 +1174,23 @@ def generar_recibo_nomina_pdf(rec, cfg):
     c.showPage(); c.save(); buf.seek(0)
     return buf.getvalue()
 
-def generar_recibo_vacaciones_pdf(emp, calc, tbcv, cfg):
+def calcular_fechas_vacaciones(f_ini_dt, d_hab):
+    from datetime import timedelta
+    d_hab = max(int(d_hab or 15), 1)
+    c = f_ini_dt
+    while c.weekday() >= 5:
+        c += timedelta(days=1)
+    fi, cnt = c, 1
+    while cnt < d_hab:
+        c += timedelta(days=1)
+        if c.weekday() < 5:
+            cnt += 1
+    fr = c + timedelta(days=1)
+    while fr.weekday() >= 5:
+        fr += timedelta(days=1)
+    return fi, fr
+
+def generar_recibo_vacaciones_pdf(emp, calc, tbcv, cfg, f_ini="", f_reg="", nro=None):
     buf = io.BytesIO()
     c = canvas.Canvas(buf, pagesize=letter)
     w, h = letter
@@ -1184,22 +1200,27 @@ def generar_recibo_vacaciones_pdf(emp, calc, tbcv, cfg):
     c.setFont("Helvetica-Bold", 14)
     c.drawString(55, h - 65, str(cfg.get("nombre_empresa", "Administradora Estacionamiento C.A.")))
     c.setFont("Helvetica-Bold", 11)
-    c.drawRightString(w - 55, h - 68, "RECIBO DE VACACIONES (LOTTT)")
+    c.drawRightString(w - 55, h - 68, "LIQUIDACION DE VACACIONES (LOTTT)" if nro else "RECIBO DE VACACIONES (LOTTT)")
     c.setFont("Helvetica", 9)
-    c.drawRightString(w - 55, h - 84, f"Fecha: {datetime.now().strftime('%d/%m/%Y')} | Tasa BCV: Bs. {tbcv:,.2f}")
+    sub = f"Nro: VAC-{int(nro):04d} | " if nro else ""
+    c.drawRightString(w - 55, h - 84, f"{sub}Fecha: {datetime.now().strftime('%d/%m/%Y')} | Tasa BCV: Bs. {tbcv:,.2f}")
     c.setFillColor(colors.black)
     y = h - 135
     c.setFont("Helvetica-Bold", 10)
-    c.drawString(50, y, f"Trabajador: {emp.get('nombre', '')} | CI: {emp.get('cedula', '')} | Cargo: {emp.get('cargo', '')}")
+    c.drawString(50, y, f"Trabajador: {emp.get('nombre','')} | CI: {emp.get('cedula','')} | Cargo: {emp.get('cargo','')}")
     y -= 18
     c.setFont("Helvetica", 9.5)
-    c.drawString(50, y, f"Fecha Ingreso: {emp.get('fecha_ingreso', '')} | Antiguedad: {calc['anios']} años, {calc['meses']} meses, {calc['dias']} dias")
+    c.drawString(50, y, f"Fecha Ingreso: {emp.get('fecha_ingreso','')} | Antiguedad: {calc['anios']} anos, {calc['meses']} meses, {calc['dias']} dias")
+    if f_ini and f_reg:
+        y -= 18
+        c.setFont("Helvetica-Bold", 9.5)
+        c.setFillColor(colors.HexColor("#0854A0"))
+        c.drawString(50, y, f"Inicio de Disfrute: {f_ini}   |   Fecha de Regreso / Reintegro: {f_reg}")
+        c.setFillColor(colors.black)
     y -= 28
     tot_usd = round(calc["tv"] / tbcv, 2) if tbcv > 0 else 0.0
-    for lbl, val in [
-        (f"Disfrute de Vacaciones Art. 190 LOTTT ({calc['dv']} dias)", calc["mv"]),
-        (f"Bono Vacacional Art. 192 LOTTT ({calc['dbv']} dias)", calc["mbv"]),
-    ]:
+    c.setFont("Helvetica", 9.5)
+    for lbl, val in [(f"Disfrute de Vacaciones Art. 190 LOTTT ({calc['dv']} dias habiles)", calc["mv"]), (f"Bono Vacacional Art. 192 LOTTT ({calc['dbv']} dias)", calc["mbv"])]:
         c.drawString(50, y, lbl)
         c.drawRightString(w - 50, y, f"Bs. {float(val):,.2f}")
         y -= 18
@@ -1211,26 +1232,18 @@ def generar_recibo_vacaciones_pdf(emp, calc, tbcv, cfg):
     c.line(w - 230, y, w - 60, y)
     c.setFont("Helvetica", 8.5)
     c.drawCentredString(145, y - 13, "Administracion")
-    c.drawCentredString(w - 145, y - 13, f"Recibi Conforme: {emp.get('cedula', '')}")
+    c.drawCentredString(w - 145, y - 13, f"Recibi Conforme: {emp.get('cedula','')}")
     try:
         from reportlab.graphics.barcode import qr
         from reportlab.graphics.shapes import Drawing
         from reportlab.graphics import renderPDF
-        sello_raw = f"VAC|{emp.get('cedula', '')}|{calc['anios']}A|{tot_usd:.2f}"
-        sello_hash = hmac.new(str(cfg.get("admin_pass", "erp")).encode("utf-8"), sello_raw.encode("utf-8"), hashlib.sha256).hexdigest()[:10].upper()
-        qr_texto = (
-            f"COMPROBANTE VACACIONES LOTTT\n"
-            f"EMPRESA: {cfg.get('nombre_empresa', '')}\n"
-            f"TRABAJADOR: {emp.get('nombre', '')} ({emp.get('cedula', '')})\n"
-            f"ANTIGUEDAD: {calc['anios']}a {calc['meses']}m {calc['dias']}d\n"
-            f"TOTAL: Bs.{calc['tv']:,.2f} ($ {tot_usd:,.2f})\n"
-            f"SELLO: {sello_hash}"
-        )
-        qr_widget = qr.QrCodeWidget(qr_texto)
-        b_qr = qr_widget.getBounds()
-        qw, qh = b_qr[2] - b_qr[0], b_qr[3] - b_qr[1]
-        d_qr = Drawing(82, 82, transform=[82.0 / qw, 0, 0, 82.0 / qh, 0, 0])
-        d_qr.add(qr_widget)
+        sello_raw = f"VAC|{emp.get('cedula','')}|{calc['anios']}A|{f_ini}|{f_reg}|{tot_usd:.2f}"
+        sello_hash = hmac.new(str(cfg.get("admin_pass","erp")).encode("utf-8"), sello_raw.encode("utf-8"), hashlib.sha256).hexdigest()[:10].upper()
+        qr_texto = f"LIQUIDACION VACACIONES LOTTT\nEMPRESA: {cfg.get('nombre_empresa','')}\nTRABAJADOR: {emp.get('nombre','')} ({emp.get('cedula','')})\nDISFRUTE: {f_ini} AL {f_reg}\nTOTAL: Bs.{calc['tv']:,.2f} ($ {tot_usd:,.2f})\nSELLO: {sello_hash}"
+        qw_obj = qr.QrCodeWidget(qr_texto)
+        bq = qw_obj.getBounds()
+        d_qr = Drawing(82, 82, transform=[82.0/(bq[2]-bq[0]), 0, 0, 82.0/(bq[3]-bq[1]), 0, 0])
+        d_qr.add(qw_obj)
         renderPDF.draw(d_qr, c, w - 132, y - 105)
         c.setFont("Helvetica-Bold", 7)
         c.setFillColor(colors.dimgray)
