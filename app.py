@@ -1689,15 +1689,17 @@ if st.session_state.rol is None:
     _es_ger = str(_qp.get("gerencia", "")).strip() == "1"
     _es_dev = str(_qp.get("dev", "")).strip() == "1"
     if not _es_ger and not _es_dev:
-        with st.container(border=True):
+        with st.form("form_mov_usr"):
             st.markdown("#### Ingreso de Usuario (Puestos Fijos)")
-            c_m1, c_m2 = st.columns(2)
-            p_mov = c_m1.text_input("Numero de Puesto", placeholder="Ej: A-01 o M-01", key="mov_puesto").strip().upper()
-            k_mov = c_m2.text_input("Clave de Acceso", type="password", key="mov_clave")
-            if st.button("Entrar a Mi Cuenta", type="primary", use_container_width=True, key="btn_mov_usr"):
+            p_mov = st.text_input("Numero de Puesto o Cedula", placeholder="Ej: 97, 097 o M-01").strip().upper()
+            k_mov = st.text_input("Clave de Acceso", type="password")
+            if st.form_submit_button("Entrar a Mi Cuenta", type="primary", use_container_width=True):
                 p_norm = p_mov.zfill(3) if p_mov.isdigit() else p_mov
                 conn_m = get_conn()
-                um = conn_m.execute("SELECT * FROM usuarios WHERE (UPPER(puesto) = ? OR UPPER(puesto) = ? OR UPPER(cedula) = ?) AND activo = 1", (p_mov, p_norm, p_mov)).fetchone()
+                um = conn_m.execute(
+                    "SELECT * FROM usuarios WHERE (UPPER(puesto) = ? OR UPPER(puesto) = ? OR UPPER(cedula) = ?) AND activo = 1",
+                    (p_mov, p_norm, p_mov)
+                ).fetchone()
                 conn_m.close()
                 if um and verificar_clave(k_mov, um["clave"]):
                     st.session_state.rol = "usuario"
@@ -1706,10 +1708,10 @@ if st.session_state.rol is None:
                 else:
                     st.error("Puesto o clave incorrecta.")
     elif _es_ger:
-        with st.container(border=True):
+        with st.form("form_mov_adm"):
             st.markdown("#### Acceso Administrativo (Gerencia)")
-            ap_mov = st.text_input("Clave de Administrador", type="password", key="mov_admin_pass")
-            if st.button("Ingresar como Administrador", type="primary", use_container_width=True, key="btn_mov_adm"):
+            ap_mov = st.text_input("Clave de Administrador", type="password")
+            if st.form_submit_button("Ingresar como Administrador", type="primary", use_container_width=True):
                 if verificar_clave(ap_mov, cfg.get("admin_pass", "admin123")):
                     st.session_state.rol = "admin"
                     st.rerun()
