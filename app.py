@@ -2888,8 +2888,63 @@ elif st.session_state.rol == "admin":
 
     elif sec_a == "Conciliacion Bancaria":
         st.subheader("Conciliacion Bancaria Inteligente (Cruce por Referencia y Monto)")
-        st.caption("Suba su estado de cuenta bancario (.xlsx / .csv) para cruzar referencias y montos antes de aprobar.")
-        fb = st.file_uploader("Estado de Cuenta Bancario (.xlsx / .csv)", type=["xlsx", "csv"], key="up_bco_concil")
+        origen_cb = st.radio("Fuente de Datos Bancarios", ["Usar Libro de Movimientos Bancarios (Ya importados)", "Subir Archivo Excel/CSV puntual"], horizontal=True)
+        if origen_cb == "Usar Libro de Movimientos Bancarios (Ya importados)":
+            tol_mb = st.number_input("Tolerancia Bs.", min_value=0.0, value=0.50, step=0.10, format="%.2f", key="tol_mb_concil")
+            conn = get_conn()
+            movs_bco = [dict(r) for r in conn.execute("SELECT * FROM movimientos_bancarios WHERE tipo='Credito' AND conciliado=0 ORDER BY id ASC").fetchall()]
+            pends = [dict(r) for r in conn.execute("SELECT p.*, u.nombre AS nu, u.email AS eu, COALESCE(u.tipo_vehiculo,'Carro') AS tv FROM pagos p LEFT JOIN usuarios u ON p.usuario_id=u.id WHERE p.estado='Pendiente' ORDER BY p.id ASC").fetchall()]
+            conn.close()
+            st.info(f"Creditos sin conciliar en Libro Bancario: **{len(movs_bco)}** | Pagos pendientes: **{len(pends)}**")
+            if not pends:
+                st.success("No hay pagos pendientes por validar.")
+            elif not movs_bco:
+                st.warning("No hay creditos sin conciliar en Movimientos Bancarios. Importe un extracto en ese modulo o cambie a 'Subir Archivo Excel/CSV puntual'.")
+            else:
+                def _nref_cb(v):
+                    raw = str(v or "").strip().upper()
+                    digs = "".join(ch for ch in raw if ch.isdigit())
+                    return digs if len(digs) >= 4 else "".join(ch for ch in raw if ch.isalnum())
+                filas_m, usados_m = [], set()
+                for p in pends:
+                    rp = _nref_cb(p.get("referencia", ""))
+                    mp = round(float(p.get("monto") or 0), 2)
+                    cands = [mb for mb in movs_bco if mb["id"] not in usados_m and len(rp) >= 4 and (rp == _nref_cb(mb["referencia"]) or (len(rp) >= 6 and len(_nref_cb(mb["referencia"])) >= 6 and (rp.endswith(_nref_cb(mb["referencia"])) or _nref_cb(mb["referencia"]).endswith(rp) or rp in _nref_cb(mb["referencia"]) or _nref_cb(mb["referencia"]) in rp)))]
+                    if cands:
+                        best = min(cands, key=lambda x: abs(float(x["monto_bs"] or 0) - mp))
+                        dif = round(float(best["monto_bs"] or 0) - mp, 2)
+                        ex = abs(dif) <= tol_mb
+                        if ex: usados_m.add(best["id"])
+                        filas_m.append({"Aprobar": ex, "ID": p["id"], "Resultado Match": "Exacto (Ref + Monto)" if ex else "Ref coincide / Dif. Monto", "Puesto": f"{p['puesto']} ({p['tv']})", "Usuario": p.get("nu") or "", "Periodo": p["periodo"], "Ref. Reportada": str(p["referencia"]), "Ref. Banco": str(best["referencia"]), "Fecha Banco": fmt_fecha(best["fecha"]), "Reportado Bs.": mp, "Banco Bs.": round(float(best["monto_bs"] or 0), 2), "Diferencia Bs.": dif, "USD": round(float(p.get("monto_usd") or 0), 2)})
+                    else:
+                        filas_m.append({"Aprobar": False, "ID": p["id"], "Resultado Match": "Sin coincidencia en extracto", "Puesto": f"{p['puesto']} ({p['tv']})", "Usuario": p.get("nu") or "", "Periodo": p["periodo"], "Ref. Reportada": str(p["referencia"]), "Ref. Banco": "-", "Fecha Banco": "-", "Reportado Bs.": mp, "Banco Bs.": 0.0, "Diferencia Bs.": -mp, "USD": round(float(p.get("monto_usd") or 0), 2)})
+                df_res_mb = pd.DataFrame(filas_m)
+                k1, k2, k3 = st.columns(3)
+                k1.metric("Coincidencia Exacta", int((df_res_mb["Resultado Match"] == "Exacto (Ref + Monto)").sum()))
+                k2.metric("Diferencia de Monto", int((df_res_mb["Resultado Match"] == "Ref coincide / Dif. Monto").sum()))
+                k3.metric("Sin Coincidencia", int((df_res_mb["Resultado Match"] == "Sin coincidencia en extracto").sum()))
+                df_ed_mb = st.data_editor(df_res_mb, use_container_width=True, hide_index=True, disabled=["ID", "Resultado Match", "Puesto", "Usuario", "Periodo", "Ref. Reportada", "Ref. Banco", "Fecha Banco", "Reportado Bs.", "Banco Bs.", "Diferencia Bs.", "USD"])
+                ids_ap_mb = df_ed_mb[df_ed_mb["Aprobar"] == True]["ID"].tolist()
+                b1, b2 = st.columns([2, 1])
+                if b1.button(f"Aprobar {len(ids_ap_mb)} Pago(s) y Enviar Recibos", type="primary", disabled=len(ids_ap_mb) == 0, key="btn_ap_mb_concil", use_container_width=True):
+                    ok_c, errs = 0, []
+                    prog = st.progress(0)
+                    for idx_p, pid_s in enumerate(ids_ap_mb):
+                        ok_a, msg_a = aprobar_pago(int(pid_s), cfg)
+                        if ok_a: ok_c += 1
+                        else: errs.append(f"ID #{pid_s}: {msg_a}")
+                        prog.progress((idx_p + 1) / len(ids_ap_mb))
+                    limpiar_caches()
+                    st.success(f"Conciliacion completada: {ok_c} pago(s) aprobados y conciliados en Libro Bancario.")
+                    if errs: st.warning(" | ".join(errs))
+                    st.rerun()
+                buf_cm = io.BytesIO()
+                with pd.ExcelWriter(buf_cm, engine="openpyxl") as w: df_res_mb.to_excel(w, index=False, sheet_name="Conciliacion_Libro")
+                b2.download_button("Exportar Resultado (.xlsx)", buf_cm.getvalue(), f"Conciliacion_Libro_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", use_container_width=True)
+            fb = None
+        else:
+            st.caption("Suba su estado de cuenta bancario (.xlsx / .csv) para cruzar referencias y montos antes de aprobar.")
+            fb = st.file_uploader("Estado de Cuenta Bancario (.xlsx / .csv)", type=["xlsx", "csv"], key="up_bco_concil")
         if fb:
             try:
                 dfb = pd.read_csv(fb, dtype=str) if fb.name.lower().endswith(".csv") else pd.read_excel(fb, dtype=str)
