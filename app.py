@@ -1958,7 +1958,7 @@ elif st.session_state.rol == "admin":
             opacity: 0.42 !important;
             filter: grayscale(80%) !important;
         }
-        div[class*="st-key-btn_act_lic"] button,
+        div[class*="btn_act_lic"] button,
         div[data-testid="stDownloadButton"] > button {
             pointer-events: auto !important;
             opacity: 1 !important;
