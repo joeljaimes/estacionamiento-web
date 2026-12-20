@@ -2882,7 +2882,7 @@ elif st.session_state.rol == "admin":
                     st.error(f"Error al leer archivo: {e}")
                     dfb = pd.DataFrame()
                 if not dfb.empty:
-                    with st.expander("Vista previa del extracto", expanded=False):
+                    with st.expander("Vista previa del extracto", expanded=True):
                         st.dataframe(dfb.head(8), use_container_width=True, hide_index=True)
                     cols_b = list(dfb.columns)
                     idx_fch = next((i for i, c in enumerate(cols_b) if any(k in str(c).lower() for k in ["fech", "date", "dia"])), 0)
@@ -2905,7 +2905,10 @@ elif st.session_state.rol == "admin":
                         ins_mb = 0
                         for _i_row, row in dfb.iterrows():
                             r_str = _norm_ref(row.get(cref, ""))
-                            m_raw = _parse_bs(row.get(cmto, 0))
+                            _raw_m = str(row.get(cmto, "") or "").strip()
+                        if _raw_m.endswith(".0"): _raw_m = _raw_m[:-2]
+                        if len(_raw_m) == 8 and _raw_m.isdigit() and (_raw_m[4:6] in ("20","19") or _raw_m[:2] in ("20","19")): continue
+                        m_raw = _parse_bs(row.get(cmto, 0))
                             f_val = fmt_fecha(row.get(cfch, ""))[:10] if cfch != "(Ninguna)" else datetime.now().strftime("%d/%m/%Y")
                             if not f_val: f_val = datetime.now().strftime("%d/%m/%Y")
                             d_val = str(row.get(cdsc, "")).strip() if cdsc != "(Ninguna)" else "Extracto Bancario"
