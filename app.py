@@ -1616,7 +1616,18 @@ elif st.session_state.rol == "admin":
         cm = sum(1 for x in res_u_list if x["tv"] == "Moto")
         sbs_tot = sum(float(x["saldo"] or 0) for x in res_u_list)
         susd_tot = sum(float(x["saldo_usd"] or 0) for x in res_u_list)
-        df_moro = pd.DataFrame([{"Puesto": x["puesto"], "Vehiculo": x["tv"], "Usuario": x["nombre"], "Cedula": x["cedula"], "Telefono": x["telefono"], "Correo": x["email"], "Deuda Ini USD": x["deuda_inicial_usd"], "Saldo Bs.": x["saldo"], "Saldo USD": x["saldo_usd"]} for x in res_u_list])
+        _tb_rep = float(cfg.get("tasa_bcv") or 1.0)
+        df_moro = pd.DataFrame([{
+            "Puesto": x["puesto"],
+            "Vehiculo": x["tv"],
+            "Usuario": x["nombre"],
+            "Cedula": x["cedula"],
+            "Telefono": x["telefono"],
+            "Correo": x["email"],
+            "Deuda Ini USD": round(float(x["deuda_inicial_usd"] or 0), 2),
+            "Saldo Bs.": round(float(x["saldo"] or 0), 2) if (float(x["saldo"] or 0) != 0 or float(x["saldo_usd"] or 0) == 0) else round(float(x["saldo_usd"] or 0) * _tb_rep, 2),
+            "Saldo USD": round(float(x["saldo_usd"] or 0), 2)
+        } for x in res_u_list])
 
 
         m1, m2, m3, m4 = st.columns(4)
@@ -1660,25 +1671,27 @@ elif st.session_state.rol == "admin":
                 df_ver_tot.to_excel(writer, index=False, sheet_name="Cobranza")
             if st.button("Sincronizar Todos los Saldos con Tasa BCV Actual"):
                 tasa_sync = float(cfg.get("tasa_bcv") or 1.0)
+                _raw_turso_conn.clear()
                 conn = get_conn()
                 cur = conn.cursor()
-                cur.execute("UPDATE usuarios SET deuda_inicial = ROUND(COALESCE(deuda_inicial_usd, 0) * ?, 2) WHERE COALESCE(deuda_inicial_usd, 0) > 0", (tasa_sync,))
-                all_u = cur.execute("SELECT id, COALESCE(deuda_inicial_usd, 0) AS dini_u FROM usuarios").fetchall()
+                all_u = cur.execute("SELECT id, puesto, COALESCE(CAST(deuda_inicial_usd AS REAL), 0) AS dini_u, COALESCE(CAST(saldo_usd AS REAL), 0) AS susd_act FROM usuarios").fetchall()
                 for u_row_s in all_u:
                     uid_x = u_row_s["id"]
-                    c_u = cur.execute("SELECT COALESCE(SUM(monto_usd), 0) AS tusd FROM mensualidades WHERE usuario_id = ?", (uid_x,)).fetchone()
-                    a_u = cur.execute("SELECT COALESCE(SUM(monto_usd), 0) AS pusd FROM pagos WHERE usuario_id = ? AND estado = 'Aprobado'", (uid_x,)).fetchone()
-                    s_usd_n = round(float(u_row_s["dini_u"]) + float(c_u["tusd"]) - float(a_u["pusd"]), 2)
+                    dini_u = round(float(u_row_s["dini_u"] or 0), 2)
+                    dini_b = round(dini_u * tasa_sync, 2)
+                    c_u = cur.execute("SELECT COALESCE(SUM(CAST(monto_usd AS REAL)), 0) AS tusd FROM mensualidades WHERE usuario_id = ?", (uid_x,)).fetchone()
+                    a_u = cur.execute("SELECT COALESCE(SUM(CAST(monto_usd AS REAL)), 0) AS pusd FROM pagos WHERE usuario_id = ? AND estado = 'Aprobado'", (uid_x,)).fetchone()
+                    s_usd_n = round(dini_u + float(c_u["tusd"] or 0) - float(a_u["pusd"] or 0), 2)
                     if abs(s_usd_n) <= 0.02:
                         s_usd_n = 0.0
                         s_bs_n = 0.0
                     else:
                         s_bs_n = round(s_usd_n * tasa_sync, 2)
-                    cur.execute("UPDATE usuarios SET saldo = ?, saldo_usd = ? WHERE id = ?", (s_bs_n, s_usd_n, uid_x))
+                    cur.execute("UPDATE usuarios SET deuda_inicial = ?, deuda_inicial_usd = ?, saldo = ?, saldo_usd = ? WHERE id = ?", (dini_b, dini_u, s_bs_n, s_usd_n, uid_x))
                 conn.commit()
-                conn.close()
+                _raw_turso_conn.clear()
                 limpiar_caches()
-                st.success(f"Todos los saldos fueron sincronizados a tasa Bs. {tasa_sync:,.2f} / USD.")
+                st.success(f"Sincronizados {len(all_u)} puestos a tasa Bs. {tasa_sync:,.2f} / USD.")
                 st.rerun()
 
             dl_a1, dl_a2 = st.columns(2)
