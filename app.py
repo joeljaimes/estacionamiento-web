@@ -28,7 +28,8 @@ st.set_page_config(
 )
 st.markdown("""
 <style>
-#MainMenu, footer, header[data-testid="stHeader"],
+header[data-testid="stHeader"] { background: transparent !important; }
+#MainMenu, footer,
 div[data-testid="stToolbar"],
 div[data-testid="stDecoration"],
 div[data-testid="stStatusWidget"],
@@ -1684,7 +1685,34 @@ with st.sidebar:
             limpiar_caches(); st.rerun()
 
 if st.session_state.rol is None:
-    st.info("Inicie sesion en el panel izquierdo para gestionar puestos, cuotas, pagos y recibos.")
+    if not es_gerencia and not es_dev:
+        with st.container(border=True):
+            st.markdown("#### Ingreso de Usuario (Puestos Fijos)")
+            c_m1, c_m2 = st.columns(2)
+            p_mov = c_m1.text_input("Numero de Puesto", placeholder="Ej: A-01 o M-01", key="mov_puesto").strip().upper()
+            k_mov = c_m2.text_input("Clave de Acceso", type="password", key="mov_clave")
+            if st.button("Entrar a Mi Cuenta", type="primary", use_container_width=True, key="btn_mov_usr"):
+                conn_m = get_conn()
+                um = conn_m.execute("SELECT * FROM usuarios WHERE UPPER(puesto) = ? AND activo = 1", (p_mov,)).fetchone()
+                conn_m.close()
+                if um and verificar_clave(k_mov, um["clave"]):
+                    st.session_state.rol = "usuario"
+                    st.session_state.usuario_data = dict(um)
+                    st.rerun()
+                else:
+                    st.error("Puesto o clave incorrecta.")
+    elif es_gerencia:
+        with st.container(border=True):
+            st.markdown("#### Acceso Administrativo (Gerencia)")
+            ap_mov = st.text_input("Clave de Administrador", type="password", key="mov_admin_pass")
+            if st.button("Ingresar como Administrador", type="primary", use_container_width=True, key="btn_mov_adm"):
+                if verificar_clave(ap_mov, cfg.get("admin_pass", "admin123")):
+                    st.session_state.rol = "admin"
+                    st.rerun()
+                else:
+                    st.error("Clave de administrador incorrecta.")
+    else:
+        st.info("Inicie sesion en el panel izquierdo (boton >> arriba a la izquierda) para validar acceso tecnico.")
     c1, c2 = st.columns(2)
     c1.subheader("Datos Bancarios")
     c1.write(f"**Banco:** {cfg.get('banco_receptor', '')}")
