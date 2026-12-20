@@ -1,4 +1,4 @@
-﻿import streamlit as st
+import streamlit as st
 try:
     import libsql_experimental as libsql
 except ImportError:
@@ -2884,6 +2884,7 @@ elif st.session_state.rol == "admin":
                     cdsc = st.selectbox("Columna Descripcion (Opcional)", ["(Ninguna)"] + cols_b, index=idx_dsc + 1)
 
                     movs_banco = []
+                    dups_mb = []
                     conn_b = get_conn()
                     cur_b = conn_b.cursor()
                     ins_mb = 0
@@ -2893,23 +2894,44 @@ elif st.session_state.rol == "admin":
                         f_val = fmt_fecha(row.get(cfch, ""))[:10] if cfch != "(Ninguna)" else datetime.now().strftime("%d/%m/%Y")
                         if not f_val: f_val = datetime.now().strftime("%d/%m/%Y")
                         d_val = str(row.get(cdsc, "")).strip() if cdsc != "(Ninguna)" else "Extracto Bancario"
+                        ya_conciliado = False
                         if m_raw != 0 and (len(r_str) >= 4 or m_raw < 0):
                             t_v = "Credito" if m_raw > 0 else "Debito"
                             m_abs = round(abs(m_raw), 2)
                             m_u = round(m_abs / tbcv, 2) if tbcv > 0 else 0.0
                             per_v = f_val[3:10] if len(f_val) >= 10 and "/" in f_val else datetime.now().strftime("%m/%Y")
-                            ex_mb = cur_b.execute("SELECT id FROM movimientos_bancarios WHERE fecha=? AND TRIM(referencia)=TRIM(?) AND tipo=? AND ABS(monto_bs - ?) < 0.01 LIMIT 1", (f_val, r_str, t_v, m_abs)).fetchone()
+                            ex_mb = cur_b.execute(
+                                "SELECT id, conciliado, pago_id, gasto_id FROM movimientos_bancarios WHERE fecha=? AND TRIM(referencia)=TRIM(?) AND tipo=? AND ABS(monto_bs - ?) < 0.01 LIMIT 1",
+                                (f_val, r_str, t_v, m_abs)
+                            ).fetchone()
                             if not ex_mb:
-                                cur_b.execute("INSERT INTO movimientos_bancarios (fecha, periodo, banco, tipo, referencia, descripcion, monto_bs, monto_usd, tasa_aplicada) VALUES (?,?,?,?,?,?,?,?,?)", (f_val, fmt_periodo(per_v), bco_def, t_v, r_str, d_val, m_abs, m_u, tbcv))
+                                cur_b.execute(
+                                    "INSERT INTO movimientos_bancarios (fecha, periodo, banco, tipo, referencia, descripcion, monto_bs, monto_usd, tasa_aplicada) VALUES (?,?,?,?,?,?,?,?,?)",
+                                    (f_val, fmt_periodo(per_v), bco_def, t_v, r_str, d_val, m_abs, m_u, tbcv)
+                                )
                                 ins_mb += 1
-                        if len(r_str) >= 4 and m_raw > 0:
+                            else:
+                                ya_conciliado = int(ex_mb["conciliado"] or 0) == 1
+                                est_dup = f"Referencia ya conciliada anteriormente (Pago #{ex_mb['pago_id']})" if ex_mb["pago_id"] else (f"Transferida a Gastos (#{ex_mb['gasto_id']})" if ex_mb["gasto_id"] else ("Referencia ya conciliada anteriormente" if ya_conciliado else "Ya cargada en Libro Bancario (Pendiente de conciliar)"))
+                                dups_mb.append({
+                                    "Fecha": f_val,
+                                    "Tipo": t_v,
+                                    "Referencia": r_str or "(Sin Ref)",
+                                    "Monto Bs.": m_abs,
+                                    "Motivo Bloqueo": est_dup
+                                })
+                        if len(r_str) >= 4 and m_raw > 0 and not ya_conciliado:
                             movs_banco.append({"idx": _i_row, "ref": r_str, "monto": round(m_raw, 2), "fecha": f_val})
                     conn_b.commit()
                     pends = [dict(r) for r in conn_b.execute("SELECT p.*, u.nombre AS nu, u.email AS eu, COALESCE(u.tipo_vehiculo,'Carro') AS tv FROM pagos p LEFT JOIN usuarios u ON p.usuario_id=u.id WHERE p.estado='Pendiente' ORDER BY p.id ASC").fetchall()]
                     conn_b.close()
                     if ins_mb > 0:
                         limpiar_caches()
-                        st.caption(f"Se guardaron {ins_mb} movimiento(s) nuevo(s) en el Libro Bancario.")
+                        st.success(f"Se guardaron {ins_mb} movimiento(s) nuevo(s) en el Libro Bancario.")
+                    if dups_mb:
+                        st.warning(f"Control de Duplicidad: Se bloquearon {len(dups_mb)} operacion(es) porque ya fueron cargadas o conciliadas anteriormente.")
+                        with st.expander(f"Ver detalle de {len(dups_mb)} operacion(es) omitida(s)", expanded=True):
+                            st.dataframe(pd.DataFrame(dups_mb), use_container_width=True, hide_index=True)
 
                     st.info(f"Abonos validos en extracto: **{len(movs_banco)}** | Pagos pendientes: **{len(pends)}**")
                     if not pends:
