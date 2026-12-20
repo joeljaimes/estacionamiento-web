@@ -310,6 +310,7 @@ def init_db(mandante='PRD'):
     cur.execute("""CREATE TABLE IF NOT EXISTS empleados (id INTEGER PRIMARY KEY AUTOINCREMENT, cedula TEXT UNIQUE NOT NULL, nombre TEXT NOT NULL, cargo TEXT DEFAULT 'Vigilante', fecha_ingreso TEXT NOT NULL, banco TEXT DEFAULT '', cuenta TEXT DEFAULT '', sueldo_base_usd REAL DEFAULT 0.0, bono_usd REAL DEFAULT 0.0, cestaticket_usd REAL DEFAULT 40.0, activo INTEGER DEFAULT 1)""")
     cur.execute("""CREATE TABLE IF NOT EXISTS recibos_nomina (id INTEGER PRIMARY KEY AUTOINCREMENT, empleado_id INTEGER, cedula TEXT, nombre TEXT, cargo TEXT, periodo TEXT NOT NULL, fecha_emision TEXT NOT NULL, tasa_bcv REAL DEFAULT 1.0, sueldo_bs REAL DEFAULT 0.0, bono_bs REAL DEFAULT 0.0, cestaticket_bs REAL DEFAULT 0.0, deducciones_bs REAL DEFAULT 0.0, neto_bs REAL DEFAULT 0.0, neto_usd REAL DEFAULT 0.0, tipo_pago TEXT DEFAULT 'Nomina Regular')""")
     cur.execute("""CREATE TABLE IF NOT EXISTS gastos (id INTEGER PRIMARY KEY AUTOINCREMENT, fecha TEXT NOT NULL, periodo TEXT NOT NULL, categoria TEXT DEFAULT 'Otros Egresos', descripcion TEXT NOT NULL, proveedor TEXT DEFAULT '', metodo_pago TEXT DEFAULT 'Transferencia', banco_origen TEXT DEFAULT '', referencia TEXT DEFAULT '', moneda TEXT DEFAULT 'BS', monto REAL NOT NULL, monto_usd REAL DEFAULT 0.0, tasa_aplicada REAL DEFAULT 1.0)""")
+    cur.execute("""CREATE TABLE IF NOT EXISTS vacaciones_liquidadas (id INTEGER PRIMARY KEY AUTOINCREMENT, empleado_id INTEGER, cedula TEXT, nombre TEXT, cargo TEXT, anio_servicio INTEGER, dias_disfrute INTEGER, dias_bono INTEGER, fecha_inicio TEXT, fecha_regreso TEXT, fecha_emision TEXT, tasa_bcv REAL DEFAULT 1.0, monto_vac_bs REAL DEFAULT 0.0, monto_bono_bs REAL DEFAULT 0.0, total_bs REAL DEFAULT 0.0, total_usd REAL DEFAULT 0.0)""")
     migraciones = {
         "configuracion": {
             "resend_reply_to": "TEXT DEFAULT ''",
@@ -2551,6 +2552,7 @@ elif st.session_state.rol == "admin":
                             st.success(f"Vacaciones liquidadas para {el['nombre']}.")
                             st.rerun()
 
+                _c_v = get_conn(); _c_v.execute("""CREATE TABLE IF NOT EXISTS vacaciones_liquidadas (id INTEGER PRIMARY KEY AUTOINCREMENT, empleado_id INTEGER, cedula TEXT, nombre TEXT, cargo TEXT, anio_servicio INTEGER, dias_disfrute INTEGER, dias_bono INTEGER, fecha_inicio TEXT, fecha_regreso TEXT, fecha_emision TEXT, tasa_bcv REAL DEFAULT 1.0, monto_vac_bs REAL DEFAULT 0.0, monto_bono_bs REAL DEFAULT 0.0, total_bs REAL DEFAULT 0.0, total_usd REAL DEFAULT 0.0)"""); _c_v.commit(); _c_v.close()
                 liqs = cached_query(_mandante=get_mandante_activo(), sql="SELECT * FROM vacaciones_liquidadas ORDER BY id DESC LIMIT 30")
                 if liqs:
                     st.markdown("#### Liquidaciones de Vacaciones Emitidas")
