@@ -1819,36 +1819,64 @@ elif st.session_state.rol == "admin":
             st.download_button("Descargar Plantilla Excel", b_pl.getvalue(), "Plantilla_Puestos.xlsx")
 
             up_u = st.file_uploader("Subir archivo de puestos (.xlsx o .csv)", type=["xlsx", "csv"], key="up_usr_xl")
-            if up_u and st.button("Importar Puestos"):
-                df_up = pd.read_csv(up_u) if up_u.name.endswith(".csv") else pd.read_excel(up_u)
-                df_up.columns = [str(c).strip().lower() for c in df_up.columns]
-                conn = get_conn()
-                cur = conn.cursor()
-                ins, om = 0, 0
-                for _, r in df_up.iterrows():
-                    pst = str(r.get("puesto", "")).strip().upper()
-                    nom = str(r.get("nombre", "")).strip()
-                    if not pst or pst == "NAN" or not nom or nom == "NAN":
-                        continue
-                    tv = str(r.get("tipo_vehiculo", "Carro")).strip().capitalize()
-                    if tv not in TIPOS_VEHICULO:
-                        tv = "Carro"
-                    pst = formatear_puesto_vehiculo(pst, tv)
-                    d_usd = float(r.get("deuda_inicial_usd", 0) or 0)
-                    d_bs = float(r.get("deuda_inicial", 0) or 0)
-                    try:
-                        cur.execute(
-                            "INSERT INTO usuarios (puesto,tipo_vehiculo,nombre,cedula,telefono,email,deuda_inicial,deuda_inicial_usd,saldo,saldo_usd) "
-                            "VALUES (?,?,?,?,?,?,?,?,?,?)",
-                            (pst, tv, nom, str(r.get("cedula", "") or ""), str(r.get("telefono", "") or ""), str(r.get("email", "") or ""), d_bs, d_usd, d_bs, d_usd)
-                        )
-                        ins += 1
-                    except Exception:
-                        om += 1
-                conn.commit()
-                conn.close()
-                st.success(f"Importacion lista: {ins} puestos agregados, {om} omitidos (ya existian).")
-                limpiar_caches(); st.rerun()
+            act_exist = st.checkbox("Actualizar datos y deuda si el puesto ya existe", value=True, key="chk_upd_xl")
+            if up_u and st.button("Importar Puestos", type="primary"):
+                try:
+                    df_up = pd.read_csv(up_u) if up_u.name.lower().endswith(".csv") else pd.read_excel(up_u)
+                    df_up.columns = [str(c).strip().lower() for c in df_up.columns]
+                    tasa_imp = float(cfg.get("tasa_bcv") or 1.0)
+                    conn = get_conn()
+                    cur = conn.cursor()
+                    ins, upd, om = 0, 0, 0
+                    clave_def_imp = hash_clave("1234")
+                    for _, r in df_up.iterrows():
+                        raw_p = "" if pd.isna(r.get("puesto")) else str(r.get("puesto")).strip().upper()
+                        if raw_p.endswith(".0"):
+                            raw_p = raw_p[:-2]
+                        nom = "" if pd.isna(r.get("nombre")) else str(r.get("nombre")).strip()
+                        if not raw_p or not nom:
+                            continue
+                        raw_tv = "" if pd.isna(r.get("tipo_vehiculo")) else str(r.get("tipo_vehiculo")).strip().capitalize()
+                        tv = raw_tv if raw_tv in TIPOS_VEHICULO else "Carro"
+                        pst = formatear_puesto_vehiculo(raw_p, tv)
+                        ced = "" if pd.isna(r.get("cedula")) else str(r.get("cedula")).strip()
+                        tel = "" if pd.isna(r.get("telefono")) else str(r.get("telefono")).strip()
+                        eml = "" if pd.isna(r.get("email")) else str(r.get("email")).strip()
+                        val_usd = pd.to_numeric(r.get("deuda_inicial_usd"), errors="coerce")
+                        val_bs = pd.to_numeric(r.get("deuda_inicial"), errors="coerce")
+                        d_usd = round(float(0.0 if pd.isna(val_usd) else val_usd), 2)
+                        d_bs = round(float(0.0 if pd.isna(val_bs) else val_bs), 2)
+                        if d_usd > 0 and d_bs == 0.0:
+                            d_bs = round(d_usd * tasa_imp, 2)
+                        elif d_bs > 0 and d_usd == 0.0 and tasa_imp > 0:
+                            d_usd = round(d_bs / tasa_imp, 2)
+
+                        ex_row = cur.execute("SELECT id FROM usuarios WHERE UPPER(puesto)=?", (pst,)).fetchone()
+                        if ex_row:
+                            if act_exist:
+                                cur.execute(
+                                    "UPDATE usuarios SET tipo_vehiculo=?, nombre=?, cedula=?, telefono=?, email=?, deuda_inicial=?, deuda_inicial_usd=?, activo=1 WHERE id=?",
+                                    (tv, nom, ced, tel, eml, d_bs, d_usd, ex_row["id"])
+                                )
+                                conn.commit()
+                                recalcular_saldo_usuario(ex_row["id"])
+                                upd += 1
+                            else:
+                                om += 1
+                        else:
+                            cur.execute(
+                                "INSERT INTO usuarios (puesto,tipo_vehiculo,nombre,cedula,telefono,email,clave,deuda_inicial,deuda_inicial_usd,saldo,saldo_usd,activo) "
+                                "VALUES (?,?,?,?,?,?,?,?,?,?,?,1)",
+                                (pst, tv, nom, ced, tel, eml, clave_def_imp, d_bs, d_usd, d_bs, d_usd)
+                            )
+                            ins += 1
+                    conn.commit()
+                    conn.close()
+                    limpiar_caches()
+                    st.success(f"Importacion completada: {ins} nuevos agregados, {upd} actualizados, {om} omitidos.")
+                    st.rerun()
+                except Exception as e_imp:
+                    st.error(f"Error al importar archivo: {e_imp}")
 
         with st.expander("4. Eliminar Puestos por Lotes (Seleccion Multiple)"):
             st.warning("Atencion: Esta accion eliminara los puestos seleccionados junto con sus mensualidades y pagos asociados.")
