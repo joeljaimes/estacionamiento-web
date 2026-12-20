@@ -1627,10 +1627,25 @@ elif st.session_state.rol == "admin":
 
         st.markdown("#### Estado de Cuenta General y Morosidad")
         if not df_moro.empty:
-            ac1, ac2 = st.columns(2)
+            ac1, ac2, ac3 = st.columns([1.2, 1, 1.3])
             solo_moro = ac1.checkbox("Mostrar solo puestos con saldo pendiente (> $0)")
             ocultar_nom_adm = ac2.checkbox("Ocultar nombres", value=False, key="adm_priv_deuda")
+            orden_adm = ac3.selectbox("Ordenar por", ["Puesto (Ascendente)", "Puesto (Descendente)", "Saldo USD (Mayor a menor)", "Saldo USD (Menor a mayor)"], key="adm_ord_deuda")
             df_ver = df_moro[df_moro["Saldo USD"] > 0].copy() if solo_moro else df_moro.copy()
+            if not df_ver.empty:
+                def _key_puesto_adm(row):
+                    es_m = 1 if str(row["Vehiculo"]).strip() == "Moto" else 0
+                    digs = "".join(ch for ch in str(row["Puesto"]) if ch.isdigit())
+                    num = int(digs) if digs else 999999
+                    return (es_m, num, str(row["Puesto"]))
+                if orden_adm == "Puesto (Ascendente)":
+                    df_ver = df_ver.iloc[sorted(range(len(df_ver)), key=lambda i: _key_puesto_adm(df_ver.iloc[i]))].reset_index(drop=True)
+                elif orden_adm == "Puesto (Descendente)":
+                    df_ver = df_ver.iloc[sorted(range(len(df_ver)), key=lambda i: _key_puesto_adm(df_ver.iloc[i]), reverse=True)].reset_index(drop=True)
+                elif orden_adm == "Saldo USD (Mayor a menor)":
+                    df_ver = df_ver.sort_values(by=["Saldo USD", "Puesto"], ascending=[False, True]).reset_index(drop=True)
+                elif orden_adm == "Saldo USD (Menor a mayor)":
+                    df_ver = df_ver.sort_values(by=["Saldo USD", "Puesto"], ascending=[True, True]).reset_index(drop=True)
             if ocultar_nom_adm:
                 df_ver["Usuario"] = "Reservado"
             tot_ini_usd = round(float(df_ver["Deuda Ini USD"].sum()), 2) if not df_ver.empty else 0.0
