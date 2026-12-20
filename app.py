@@ -26,6 +26,28 @@ st.set_page_config(
     layout="wide",
     initial_sidebar_state="expanded"
 )
+st.markdown("""
+<style>
+#MainMenu, footer, header[data-testid="stHeader"],
+div[data-testid="stToolbar"],
+div[data-testid="stDecoration"],
+div[data-testid="stStatusWidget"],
+.stAppDeployButton,
+.viewerBadge_container__r5tak,
+.viewerBadge_link__qRIco,
+div[class*="viewerBadge"],
+button[title="Manage app"],
+a[href*="share.streamlit.io"],
+iframe[title="streamlit_app_badge"] {
+    display: none !important;
+    visibility: hidden !important;
+    opacity: 0 !important;
+    height: 0 !important;
+    pointer-events: none !important;
+}
+</style>
+""", unsafe_allow_html=True)
+
 
 BANCOS_VENEZUELA = [
     "0102 - BANCO DE VENEZUELA",
@@ -1574,19 +1596,6 @@ div[data-testid="stForm"], div[data-testid="stExpander"] {{
 }}
 /* Ocultar acciones internas de Streamlit conservando boton lateral en movil */
 [data-testid="stToolbarActions"], [data-testid="stMainMenu"], [data-testid="stDecoration"], [data-testid="stStatusWidget"], 
-.viewerBadge_container__r5tak,
-.viewerBadge_link__qRIco,
-div[class*="viewerBadge"],
-div[data-testid="stStatusWidget"],
-.stAppDeployButton,
-button[title="Manage app"],
-a[href*="share.streamlit.io"],
-iframe[title="streamlit_app_badge"] {
-    display: none !important;
-    visibility: hidden !important;
-    opacity: 0 !important;
-    pointer-events: none !important;
-}
 #MainMenu, footer {{
     display: none !important;
     visibility: hidden !important;
