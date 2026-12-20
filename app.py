@@ -1697,10 +1697,7 @@ if st.session_state.rol is None:
             if st.button("Entrar a Mi Cuenta", type="primary", use_container_width=True, key="btn_mov_usr"):
                 p_norm = p_mov.zfill(3) if p_mov.isdigit() else p_mov
                 conn_m = get_conn()
-                um = conn_m.execute(
-                    "SELECT * FROM usuarios WHERE (UPPER(puesto) = ? OR UPPER(puesto) = ? OR UPPER(cedula) = ?) AND activo = 1",
-                    (p_mov, p_norm, p_mov)
-                ).fetchone()
+                um = conn_m.execute("SELECT * FROM usuarios WHERE (UPPER(puesto) = ? OR UPPER(puesto) = ? OR UPPER(cedula) = ?) AND activo = 1", (p_mov, p_norm, p_mov)).fetchone()
                 conn_m.close()
                 if um and verificar_clave(k_mov, um["clave"]):
                     st.session_state.rol = "usuario"
