@@ -311,6 +311,8 @@ def init_db(mandante='PRD'):
     cur.execute("""CREATE TABLE IF NOT EXISTS recibos_nomina (id INTEGER PRIMARY KEY AUTOINCREMENT, empleado_id INTEGER, cedula TEXT, nombre TEXT, cargo TEXT, periodo TEXT NOT NULL, fecha_emision TEXT NOT NULL, tasa_bcv REAL DEFAULT 1.0, sueldo_bs REAL DEFAULT 0.0, bono_bs REAL DEFAULT 0.0, cestaticket_bs REAL DEFAULT 0.0, deducciones_bs REAL DEFAULT 0.0, neto_bs REAL DEFAULT 0.0, neto_usd REAL DEFAULT 0.0, tipo_pago TEXT DEFAULT 'Nomina Regular')""")
     cur.execute("""CREATE TABLE IF NOT EXISTS gastos (id INTEGER PRIMARY KEY AUTOINCREMENT, fecha TEXT NOT NULL, periodo TEXT NOT NULL, categoria TEXT DEFAULT 'Otros Egresos', descripcion TEXT NOT NULL, proveedor TEXT DEFAULT '', metodo_pago TEXT DEFAULT 'Transferencia', banco_origen TEXT DEFAULT '', referencia TEXT DEFAULT '', moneda TEXT DEFAULT 'BS', monto REAL NOT NULL, monto_usd REAL DEFAULT 0.0, tasa_aplicada REAL DEFAULT 1.0)""")
     cur.execute("""CREATE TABLE IF NOT EXISTS vacaciones_liquidadas (id INTEGER PRIMARY KEY AUTOINCREMENT, empleado_id INTEGER, cedula TEXT, nombre TEXT, cargo TEXT, anio_servicio INTEGER, dias_disfrute INTEGER, dias_bono INTEGER, fecha_inicio TEXT, fecha_regreso TEXT, fecha_emision TEXT, tasa_bcv REAL DEFAULT 1.0, monto_vac_bs REAL DEFAULT 0.0, monto_bono_bs REAL DEFAULT 0.0, total_bs REAL DEFAULT 0.0, total_usd REAL DEFAULT 0.0)""")
+    cur.execute("""CREATE TABLE IF NOT EXISTS feriados_rrhh (id INTEGER PRIMARY KEY AUTOINCREMENT, fecha TEXT UNIQUE NOT NULL, descripcion TEXT DEFAULT 'Feriado Nacional')""")
+    cur.execute("""CREATE TABLE IF NOT EXISTS prestaciones_liquidadas (id INTEGER PRIMARY KEY AUTOINCREMENT, empleado_id INTEGER, cedula TEXT, nombre TEXT, cargo TEXT, fecha_ingreso TEXT, fecha_egreso TEXT, motivo_egreso TEXT DEFAULT 'Renuncia / Terminacion', antiguedad_txt TEXT, dias_garantia INTEGER DEFAULT 0, monto_garantia_bs REAL DEFAULT 0.0, monto_retroactivo_bs REAL DEFAULT 0.0, metodo_aplicado TEXT, total_bs REAL DEFAULT 0.0, total_usd REAL DEFAULT 0.0, tasa_bcv REAL DEFAULT 1.0)""")
     migraciones = {
         "configuracion": {
             "resend_reply_to": "TEXT DEFAULT ''",
@@ -1175,20 +1177,33 @@ def generar_recibo_nomina_pdf(rec, cfg):
     c.showPage(); c.save(); buf.seek(0)
     return buf.getvalue()
 
+def obtener_feriados_set():
+    conn = get_conn()
+    conn.execute("""CREATE TABLE IF NOT EXISTS feriados_rrhh (id INTEGER PRIMARY KEY AUTOINCREMENT, fecha TEXT UNIQUE NOT NULL, descripcion TEXT DEFAULT 'Feriado Nacional')""")
+    if conn.execute("SELECT COUNT(*) FROM feriados_rrhh").fetchone()[0] == 0:
+        a = datetime.now().year
+        fijos = [("01/01","Ano Nuevo"),("19/04","Declaracion Independencia"),("01/05","Dia del Trabajador"),("24/06","Batalla de Carabobo"),("05/07","Dia de la Independencia"),("24/07","Natalicio del Libertador"),("12/10","Resistencia Indigena"),("24/12","Vispera de Navidad"),("25/12","Navidad"),("31/12","Fin de Ano")]
+        for yr in (a, a + 1):
+            for dm, dsc in fijos:
+                conn.execute("INSERT OR IGNORE INTO feriados_rrhh (fecha, descripcion) VALUES (?, ?)", (f"{dm}/{yr}", dsc))
+    conn.commit()
+    res = {str(r[0]).strip() for r in conn.execute("SELECT fecha FROM feriados_rrhh").fetchall()}
+    conn.close()
+    return res
+
 def calcular_fechas_vacaciones(f_ini_dt, d_hab):
     from datetime import timedelta
+    fer = obtener_feriados_set()
     d_hab = max(int(d_hab or 15), 1)
+    ok = lambda d: d.weekday() < 5 and d.strftime("%d/%m/%Y") not in fer
     c = f_ini_dt
-    while c.weekday() >= 5:
-        c += timedelta(days=1)
+    while not ok(c): c += timedelta(days=1)
     fi, cnt = c, 1
     while cnt < d_hab:
         c += timedelta(days=1)
-        if c.weekday() < 5:
-            cnt += 1
+        if ok(c): cnt += 1
     fr = c + timedelta(days=1)
-    while fr.weekday() >= 5:
-        fr += timedelta(days=1)
+    while not ok(fr): fr += timedelta(days=1)
     return fi, fr
 
 def generar_recibo_vacaciones_pdf(emp, calc, tbcv, cfg, f_ini="", f_reg="", nro=None):
@@ -1251,6 +1266,39 @@ def generar_recibo_vacaciones_pdf(emp, calc, tbcv, cfg, f_ini="", f_reg="", nro=
         c.drawCentredString(w - 91, y - 115, f"Sello Digital: {sello_hash}")
     except Exception:
         pass
+    c.showPage(); c.save(); buf.seek(0)
+    return buf.getvalue()
+
+def generar_recibo_prestaciones_pdf(liq, cfg):
+    buf = io.BytesIO(); c = canvas.Canvas(buf, pagesize=letter); w, h = letter
+    c.setFillColor(colors.HexColor("#1E3A8A")); c.rect(40, h - 105, w - 80, 65, fill=1, stroke=0)
+    c.setFillColor(colors.white); c.setFont("Helvetica-Bold", 14)
+    c.drawString(55, h - 65, str(cfg.get("nombre_empresa", "Administradora Estacionamiento C.A.")))
+    c.setFont("Helvetica-Bold", 10.5); c.drawRightString(w - 55, h - 68, "LIQUIDACION PRESTACIONES SOCIALES (ART. 142 LOTTT)")
+    c.setFont("Helvetica", 9); tbcv = float(liq.get("tasa_bcv") or 1.0)
+    c.drawRightString(w - 55, h - 84, f"Nro: PRES-{int(liq.get('id',0)):04d} | Fecha: {datetime.now().strftime('%d/%m/%Y')} | Tasa: Bs. {tbcv:,.2f}")
+    c.setFillColor(colors.black); y = h - 135; c.setFont("Helvetica-Bold", 10)
+    c.drawString(50, y, f"Trabajador: {liq.get('nombre','')} | CI: {liq.get('cedula','')} | Cargo: {liq.get('cargo','')}")
+    y -= 18; c.setFont("Helvetica", 9.5)
+    c.drawString(50, y, f"Ingreso: {liq.get('fecha_ingreso','')} | Egreso: {liq.get('fecha_egreso','')} | Antiguedad: {liq.get('antiguedad_txt','')}")
+    y -= 18; c.drawString(50, y, f"Motivo: {liq.get('motivo_egreso','')}"); y -= 28
+    for lbl, val in [(f"1. Garantia Prestaciones ({liq.get('dias_garantia',0)} dias)", liq.get("monto_garantia_bs",0)), ("2. Retroactivo Art. 142 Lit. c) (30d/ano)", liq.get("monto_retroactivo_bs",0))]:
+        c.drawString(50, y, lbl); c.drawRightString(w - 50, y, f"Bs. {float(val):,.2f}"); y -= 18
+    y -= 8; c.setFont("Helvetica-Bold", 9.5); c.setFillColor(colors.HexColor("#0854A0"))
+    c.drawString(50, y, f"Criterio Aplicado: {liq.get('metodo_aplicado','')}"); c.setFillColor(colors.black); y -= 24
+    c.setFont("Helvetica-Bold", 11); c.drawString(50, y, f"NETO PRESTACIONES A PAGAR: Bs. {float(liq.get('total_bs',0)):,.2f} ($ {float(liq.get('total_usd',0)):,.2f} USD)")
+    y -= 55; c.line(60, y, 230, y); c.line(w - 230, y, w - 60, y); c.setFont("Helvetica", 8.5)
+    c.drawCentredString(145, y - 13, "Administracion"); c.drawCentredString(w - 145, y - 13, f"Finiquito Conforme: {liq.get('cedula','')}")
+    try:
+        from reportlab.graphics.barcode import qr
+        from reportlab.graphics.shapes import Drawing
+        from reportlab.graphics import renderPDF
+        sr = f"PRES-{int(liq.get('id',0)):04d}|{liq.get('cedula','')}|{float(liq.get('total_usd',0)):.2f}"
+        sh = hmac.new(str(cfg.get("admin_pass","erp")).encode("utf-8"), sr.encode("utf-8"), hashlib.sha256).hexdigest()[:10].upper()
+        qw = qr.QrCodeWidget(f"FINIQUITO LOTTT\nNRO: PRES-{int(liq.get('id',0)):04d}\nTRABAJADOR: {liq.get('nombre','')} ({liq.get('cedula','')})\nTOTAL: Bs.{float(liq.get('total_bs',0)):,.2f}\nSELLO: {sh}")
+        bq = qw.getBounds(); dq = Drawing(82, 82, transform=[82.0/(bq[2]-bq[0]),0,0,82.0/(bq[3]-bq[1]),0,0]); dq.add(qw)
+        renderPDF.draw(dq, c, w - 132, y - 105); c.setFont("Helvetica-Bold", 7); c.setFillColor(colors.dimgray); c.drawCentredString(w - 91, y - 115, f"Sello Digital: {sh}")
+    except Exception: pass
     c.showPage(); c.save(); buf.seek(0)
     return buf.getvalue()
 
@@ -2430,27 +2478,69 @@ elif st.session_state.rol == "admin":
     elif sec_a == "Nomina y RRHH":
         st.subheader("Gestion de Nomina, Antiguedad y Vacaciones (LOTTT)")
         tbcv = float(cfg.get("tasa_bcv") or 1.0)
-        t1, t2, t3 = st.tabs(["1. Empleados", "2. Recibo de Nomina", "3. Antiguedad y Vacaciones"])
+        t1, t2, t3, t4 = st.tabs(["1. Empleados", "2. Recibo de Nomina", "3. Vacaciones y Feriados", "4. Prestaciones Sociales (Art. 142)"])
         with t1:
-            with st.form("f_nemp", clear_on_submit=True):
-                c1, c2, c3, c4 = st.columns(4)
-                eced = c1.text_input("Cedula").strip().upper()
-                enom = c2.text_input("Nombre").strip()
-                ecar = c3.text_input("Cargo", value="Vigilante").strip()
-                eing = c4.date_input("Ingreso", value=datetime.now(), format="DD/MM/YYYY")
-                s1, s2, s3 = st.columns(3)
-                esue = s1.number_input("Sueldo (USD)", min_value=0.0, value=150.0, format="%.2f")
-                ebon = s2.number_input("Bono (USD)", min_value=0.0, value=50.0, format="%.2f")
-                eces = s3.number_input("Cestaticket (USD)", min_value=0.0, value=40.0, format="%.2f")
-                if st.form_submit_button("Guardar Empleado", type="primary"):
-                    if eced and enom:
+            with st.expander("Registrar Nuevo Empleado", expanded=True):
+                with st.form("f_nemp", clear_on_submit=True):
+                    c1, c2, c3, c4 = st.columns(4)
+                    eced = c1.text_input("Cedula").strip().upper()
+                    enom = c2.text_input("Nombre").strip()
+                    ecar = c3.text_input("Cargo", value="Vigilante").strip()
+                    eing = c4.date_input("Ingreso", value=datetime.now(), format="DD/MM/YYYY")
+                    s1, s2, s3 = st.columns(3)
+                    esue = s1.number_input("Sueldo (USD)", min_value=0.0, value=150.0, format="%.2f")
+                    ebon = s2.number_input("Bono (USD)", min_value=0.0, value=50.0, format="%.2f")
+                    eces = s3.number_input("Cestaticket (USD)", min_value=0.0, value=40.0, format="%.2f")
+                    if st.form_submit_button("Guardar Empleado", type="primary"):
+                        if eced and enom:
+                            try:
+                                conn = get_conn()
+                                conn.execute("INSERT INTO empleados (cedula,nombre,cargo,fecha_ingreso,sueldo_base_usd,bono_usd,cestaticket_usd,activo) VALUES (?,?,?,?,?,?,?,1)", (eced, enom, ecar, eing.strftime("%d/%m/%Y"), esue, ebon, eces))
+                                conn.commit(); conn.close(); limpiar_caches(); st.success("Empleado guardado."); st.rerun()
+                            except Exception:
+                                st.error("Ya existe un empleado con esa cedula.")
+                        else:
+                            st.error("Cedula y nombre son obligatorios.")
+
+            emps = cached_query(_mandante=get_mandante_activo(), sql="SELECT * FROM empleados ORDER BY activo DESC, nombre ASC")
+            if emps:
+                df_e = pd.DataFrame(emps)[["cedula","nombre","cargo","fecha_ingreso","sueldo_base_usd","bono_usd","cestaticket_usd","activo"]].copy()
+                df_e["activo"] = df_e["activo"].apply(lambda x: "Activo" if x == 1 else "Egresado")
+                st.dataframe(df_e, use_container_width=True, hide_index=True)
+
+                st.markdown("#### Editar o Eliminar Empleado")
+                ops_ed = {f"{e['cedula']} - {e['nombre']} ({'Activo' if e['activo']==1 else 'Egresado'})": e for e in emps}
+                eed = ops_ed[st.selectbox("Seleccionar Empleado", list(ops_ed.keys()), key="sel_ed_emp")]
+                cfe, cde = st.columns([3, 1])
+                with cfe:
+                    with st.form(f"frm_ed_{eed['id']}"):
+                        u1, u2, u3, u4 = st.columns(4)
+                        uced = u1.text_input("Cedula", value=eed["cedula"]).strip().upper()
+                        unom = u2.text_input("Nombre", value=eed["nombre"]).strip()
+                        ucar = u3.text_input("Cargo", value=eed["cargo"]).strip()
                         try:
+                            fid = datetime.strptime(str(eed["fecha_ingreso"])[:10], "%d/%m/%Y").date()
+                        except Exception:
+                            fid = datetime.now().date()
+                        uing = u4.date_input("Ingreso", value=fid, format="DD/MM/YYYY")
+                        u5, u6, u7, u8 = st.columns(4)
+                        usue = u5.number_input("Sueldo (USD)", min_value=0.0, value=float(eed["sueldo_base_usd"] or 0), format="%.2f")
+                        ubon = u6.number_input("Bono (USD)", min_value=0.0, value=float(eed["bono_usd"] or 0), format="%.2f")
+                        uces = u7.number_input("Cestaticket (USD)", min_value=0.0, value=float(eed["cestaticket_usd"] or 0), format="%.2f")
+                        uact = u8.selectbox("Estatus", ["Activo", "Egresado"], index=0 if eed["activo"] == 1 else 1)
+                        if st.form_submit_button("Actualizar Empleado", type="primary"):
                             conn = get_conn()
-                            conn.execute("INSERT INTO empleados (cedula,nombre,cargo,fecha_ingreso,sueldo_base_usd,bono_usd,cestaticket_usd,activo) VALUES (?,?,?,?,?,?,?,1)", (eced, enom, ecar, eing.strftime("%d/%m/%Y"), esue, ebon, eces))
-                            conn.commit(); conn.close(); limpiar_caches(); st.success("Guardado."); st.rerun()
-                        except Exception: st.error("Cedula duplicada.")
-            emps = cached_query(_mandante=get_mandante_activo(), sql="SELECT * FROM empleados WHERE activo=1 ORDER BY nombre")
-            if emps: st.dataframe(pd.DataFrame(emps)[["cedula", "nombre", "cargo", "fecha_ingreso", "sueldo_base_usd", "bono_usd", "cestaticket_usd"]], use_container_width=True, hide_index=True)
+                            if conn.execute("SELECT id FROM empleados WHERE UPPER(cedula)=? AND id<>?", (uced, eed["id"])).fetchone():
+                                conn.close(); st.error("Cedula duplicada.")
+                            else:
+                                conn.execute("UPDATE empleados SET cedula=?,nombre=?,cargo=?,fecha_ingreso=?,sueldo_base_usd=?,bono_usd=?,cestaticket_usd=?,activo=? WHERE id=?", (uced, unom, ucar, uing.strftime("%d/%m/%Y"), usue, ubon, uces, 1 if uact=="Activo" else 0, eed["id"]))
+                                conn.commit(); conn.close(); limpiar_caches(); st.success("Actualizado."); st.rerun()
+                with cde:
+                    st.write("**Eliminar**")
+                    chk_d = st.checkbox("Confirmar", key=f"ck_de_{eed['id']}")
+                    if st.button("Eliminar Empleado", disabled=not chk_d, use_container_width=True, key=f"bt_de_{eed['id']}"):
+                        conn = get_conn(); conn.execute("DELETE FROM empleados WHERE id=?", (eed["id"],)); conn.commit(); conn.close(); limpiar_caches(); st.rerun()
+
         with t2:
             emps_n = cached_query(_mandante=get_mandante_activo(), sql="SELECT * FROM empleados WHERE activo=1 ORDER BY nombre")
             if emps_n:
@@ -2500,6 +2590,21 @@ elif st.session_state.rol == "admin":
                         conn.commit(); conn.close(); limpiar_caches()
                         st.rerun()
         with t3:
+            _ = obtener_feriados_set()
+            with st.expander("Calendario de Dias Feriados (Excluidos en calculo de regreso)", expanded=False):
+                fc1, fc2, fc3 = st.columns([2, 3, 1])
+                nf_dt = fc1.date_input("Fecha Feriado", value=datetime.now(), format="DD/MM/YYYY", key="inp_fer_dt")
+                nf_ds = fc2.text_input("Descripcion", placeholder="Ej. Lunes de Carnaval", key="inp_fer_dsc").strip()
+                if fc3.button("Agregar", use_container_width=True, key="btn_add_fer"):
+                    conn = get_conn(); conn.execute("INSERT OR IGNORE INTO feriados_rrhh (fecha, descripcion) VALUES (?, ?)", (nf_dt.strftime("%d/%m/%Y"), nf_ds or "Feriado")); conn.commit(); conn.close(); limpiar_caches(); st.rerun()
+                fdb = cached_query(_mandante=get_mandante_activo(), sql="SELECT id, fecha, descripcion FROM feriados_rrhh ORDER BY substr(fecha,7,4) DESC, substr(fecha,4,2) ASC, substr(fecha,1,2) ASC")
+                if fdb:
+                    st.dataframe(pd.DataFrame(fdb)[["fecha", "descripcion"]], use_container_width=True, hide_index=True)
+                    ops_f = {f"{x['fecha']} - {x['descripcion']}": x["id"] for x in fdb}
+                    fd1, fd2 = st.columns([3, 1])
+                    fds = fd1.selectbox("Quitar feriado", list(ops_f.keys()), key="sel_del_fer")
+                    if fd2.button("Eliminar Feriado", use_container_width=True, key="btn_del_fer"):
+                        conn = get_conn(); conn.execute("DELETE FROM feriados_rrhh WHERE id=?", (ops_f[fds],)); conn.commit(); conn.close(); limpiar_caches(); st.rerun()
             emps_l = cached_query(_mandante=get_mandante_activo(), sql="SELECT * FROM empleados WHERE activo=1 ORDER BY nombre")
             if emps_l:
                 ops_l = {f"{e['cedula']} - {e['nombre']} ({e['fecha_ingreso']})": e for e in emps_l}
@@ -2567,6 +2672,49 @@ elif st.session_state.rol == "admin":
                             conn.execute("DELETE FROM vacaciones_liquidadas WHERE id=?", (lq["id"],))
                             conn.commit(); conn.close(); limpiar_caches()
                             st.rerun()
+
+        with t4:
+            st.markdown("#### Calculo y Liquidacion de Prestaciones Sociales (Art. 142 LOTTT)")
+            emps_p = cached_query(_mandante=get_mandante_activo(), sql="SELECT * FROM empleados ORDER BY activo DESC, nombre ASC")
+            if emps_p:
+                ops_p = {f"{e['cedula']} - {e['nombre']} ({e['fecha_ingreso']})": e for e in emps_p}
+                eps = ops_p[st.selectbox("Trabajador a Liquidar", list(ops_p.keys()), key="sel_pres_emp")]
+                cp = calcular_beneficios_lottt(eps["fecha_ingreso"], float(eps["sueldo_base_usd"]) * tbcv, float(eps["bono_usd"]) * tbcv)
+                p1, p2, p3 = st.columns(3)
+                p1.metric("Antiguedad", f"{cp['anios']}a {cp['meses']}m {cp['dias']}d")
+                p2.metric("Garantia (Art. 142 a/b)", f"Bs. {cp['pg']:,.2f}", f"{cp['dg']} dias")
+                p3.metric("Retroactivo (Art. 142 c)", f"Bs. {cp['pr']:,.2f}", "30d/ano integral")
+                mm_bs = round(max(cp["pg"], cp["pr"]), 2)
+                mm_usd = round(mm_bs / tbcv, 2) if tbcv > 0 else 0.0
+                met_s = "Calculo Retroactivo (Art. 142 Lit. c)" if cp["pr"] >= cp["pg"] else "Garantia Trimestral/Anual (Art. 142 Lit. a y b)"
+                st.success(f"**Monto Legal Aplicable (Art. 142 Lit. d):** Bs. {mm_bs:,.2f} ($ {mm_usd:,.2f} USD) — *{met_s}*")
+                with st.form(f"frm_pres_{eps['id']}"):
+                    fp1, fp2 = st.columns(2)
+                    fegr = fp1.date_input("Fecha de Egreso", value=datetime.now(), format="DD/MM/YYYY")
+                    megr = fp2.selectbox("Motivo", ["Renuncia Voluntaria", "Terminacion de Contrato", "Despido Justificado", "Despido Injustificado (Doble)", "Mutuo Acuerdo"])
+                    fp3, fp4 = st.columns(2)
+                    rgp = fp3.checkbox("Registrar en Gastos y Egresos", value=True)
+                    megr_chk = fp4.checkbox("Marcar como Egresado (inactivo)", value=False)
+                    if st.form_submit_button("Emitir Liquidacion de Prestaciones (Finiquito)", type="primary"):
+                        conn = get_conn(); cur = conn.cursor()
+                        cur.execute("""CREATE TABLE IF NOT EXISTS prestaciones_liquidadas (id INTEGER PRIMARY KEY AUTOINCREMENT, empleado_id INTEGER, cedula TEXT, nombre TEXT, cargo TEXT, fecha_ingreso TEXT, fecha_egreso TEXT, motivo_egreso TEXT DEFAULT 'Renuncia / Terminacion', antiguedad_txt TEXT, dias_garantia INTEGER DEFAULT 0, monto_garantia_bs REAL DEFAULT 0.0, monto_retroactivo_bs REAL DEFAULT 0.0, metodo_aplicado TEXT, total_bs REAL DEFAULT 0.0, total_usd REAL DEFAULT 0.0, tasa_bcv REAL DEFAULT 1.0)""")
+                        tf_bs = round(mm_bs * 2.0, 2) if "Doble" in megr else mm_bs
+                        tf_usd = round(tf_bs / tbcv, 2) if tbcv > 0 else 0.0
+                        cur.execute("INSERT INTO prestaciones_liquidadas (empleado_id,cedula,nombre,cargo,fecha_ingreso,fecha_egreso,motivo_egreso,antiguedad_txt,dias_garantia,monto_garantia_bs,monto_retroactivo_bs,metodo_aplicado,total_bs,total_usd,tasa_bcv) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (eps["id"], eps["cedula"], eps["nombre"], eps["cargo"], eps["fecha_ingreso"], fegr.strftime("%d/%m/%Y"), megr, f"{cp['anios']}a {cp['meses']}m {cp['dias']}d", cp["dg"], cp["pg"], cp["pr"], met_s, tf_bs, tf_usd, tbcv))
+                        if rgp and tf_bs > 0:
+                            cur.execute("INSERT INTO gastos (fecha,periodo,categoria,descripcion,proveedor,metodo_pago,referencia,moneda,monto,monto_usd,tasa_aplicada) VALUES (?,?,?,?,?,?,?,?,?,?,?)", (datetime.now().strftime("%d/%m/%Y"), datetime.now().strftime("%m/%Y"), "Vigilancia y Seguridad", f"Prestaciones Sociales ({megr}) - {eps['nombre']}", eps["nombre"], "Transferencia", "", "BS", tf_bs, tf_usd, tbcv))
+                        if megr_chk: cur.execute("UPDATE empleados SET activo=0 WHERE id=?", (eps["id"],))
+                        conn.commit(); conn.close(); limpiar_caches(); st.success("Liquidacion emitida."); st.rerun()
+                _cpq = get_conn(); _cpq.execute("""CREATE TABLE IF NOT EXISTS prestaciones_liquidadas (id INTEGER PRIMARY KEY AUTOINCREMENT, empleado_id INTEGER, cedula TEXT, nombre TEXT, cargo TEXT, fecha_ingreso TEXT, fecha_egreso TEXT, motivo_egreso TEXT DEFAULT 'Renuncia / Terminacion', antiguedad_txt TEXT, dias_garantia INTEGER DEFAULT 0, monto_garantia_bs REAL DEFAULT 0.0, monto_retroactivo_bs REAL DEFAULT 0.0, metodo_aplicado TEXT, total_bs REAL DEFAULT 0.0, total_usd REAL DEFAULT 0.0, tasa_bcv REAL DEFAULT 1.0)"""); _cpq.commit(); _cpq.close()
+                prests = cached_query(_mandante=get_mandante_activo(), sql="SELECT * FROM prestaciones_liquidadas ORDER BY id DESC LIMIT 30")
+                if prests:
+                    st.markdown("#### Liquidaciones de Prestaciones Emitidas")
+                    for pr in prests:
+                        pc1, pc2, pc3 = st.columns([4, 1, 1])
+                        pc1.write(f"**PRES-{pr['id']:04d}** | {pr['nombre']} ({pr['cedula']}) | Egreso: {pr['fecha_egreso']} | {pr['motivo_egreso']} | **Bs. {float(pr['total_bs']):,.2f}**")
+                        pc2.download_button("PDF", generar_recibo_prestaciones_pdf(pr, cfg), f"Prestaciones_{pr['cedula']}_{pr['id']}.pdf", "application/pdf", key=f"dl_pr_{pr['id']}")
+                        if pc3.button("Eliminar", key=f"del_pr_{pr['id']}"):
+                            conn = get_conn(); conn.execute("DELETE FROM prestaciones_liquidadas WHERE id=?", (pr["id"],)); conn.commit(); conn.close(); limpiar_caches(); st.rerun()
 
     elif sec_a == "Estado de Resultado":
         render_estado_resultado_ui(cfg, key_pref="adm")
