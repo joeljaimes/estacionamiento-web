@@ -2442,27 +2442,49 @@ elif st.session_state.rol == "admin":
             if emps_n:
                 ops_n = {f"{e['cedula']} - {e['nombre']}": e for e in emps_n}
                 ep = ops_n[st.selectbox("Trabajador", list(ops_n.keys()), key="sen")]
-                c1, c2, c3 = st.columns(3)
-                pnom = fmt_periodo(c1.text_input("Periodo", value=datetime.now().strftime("%m/%Y"), key="pnm"))
-                tnom = c2.selectbox("Tipo Pago", ["Quincena 1 (50%)", "Quincena 2 (50%)", "Mes Completo (100%)", "Solo Cestaticket"])
+                c1, c2 = st.columns(2)
+                pnom = fmt_periodo(c1.text_input("Periodo (MM/AAAA)", value=datetime.now().strftime("%m/%Y"), key="pnm"))
+                tnom = c2.selectbox("Tipo Pago", ["Quincena 1 (50%)", "Quincena 2 (50%)", "Mes Completo (100%)", "Solo Cestaticket"], key="tnm")
                 fac = 0.5 if "Quincena" in tnom else (0.0 if tnom == "Solo Cestaticket" else 1.0)
-                sbs, bbs = round(float(ep["sueldo_base_usd"]) * fac * tbcv, 2), round(float(ep["bono_usd"]) * fac * tbcv, 2)
+                sbs = round(float(ep["sueldo_base_usd"]) * fac * tbcv, 2)
+                bbs = round(float(ep["bono_usd"]) * fac * tbcv, 2)
                 cbs = round(float(ep["cestaticket_usd"]) * (1.0 if tnom != "Quincena 1 (50%)" else 0.0) * tbcv, 2)
-                dbs = c3.number_input("Deducciones Bs.", min_value=0.0, value=round(sbs * 0.055, 2), format="%.2f")
-                nbs = round(sbs + bbs + cbs - dbs, 2)
-                nusd = round(nbs / tbcv, 2) if tbcv > 0 else 0.0
-                st.info(f"Neto a Pagar: **Bs. {nbs:,.2f} ($ {nusd:,.2f})**")
-                rgas = st.checkbox("Registrar en Gastos y Egresos", value=True)
-                if st.button("Emitir Recibo", type="primary"):
-                    fh = datetime.now().strftime("%d/%m/%Y")
-                    conn = get_conn(); cur = conn.cursor()
-                    cur.execute("INSERT INTO recibos_nomina (empleado_id,cedula,nombre,cargo,periodo,fecha_emision,tasa_bcv,sueldo_bs,bono_bs,cestaticket_bs,deducciones_bs,neto_bs,neto_usd,tipo_pago) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (ep["id"], ep["cedula"], ep["nombre"], ep["cargo"], pnom, fh, tbcv, sbs, bbs, cbs, dbs, nbs, nusd, tnom))
-                    if rgas and nbs > 0: cur.execute("INSERT INTO gastos (fecha,periodo,categoria,descripcion,proveedor,metodo_pago,referencia,moneda,monto,monto_usd,tasa_aplicada) VALUES (?,?,?,?,?,?,?,?,?,?,?)", (fh, pnom, "Vigilancia y Seguridad", f"Nomina {tnom} - {ep['nombre']}", ep["nombre"], "Transferencia", "", "BS", nbs, nusd, tbcv))
-                    conn.commit(); conn.close(); limpiar_caches(); st.success("Emitido."); st.rerun()
-            for r in cached_query(_mandante=get_mandante_activo(), sql="SELECT * FROM recibos_nomina ORDER BY id DESC LIMIT 30"):
-                c1, c2 = st.columns([4, 1])
-                c1.write(f"**NOM-{r['id']:04d}** | {r['nombre']} | {r['tipo_pago']} ({r['periodo']}) | Bs. {float(r['neto_bs']):,.2f}")
-                c2.download_button("PDF", generar_recibo_nomina_pdf(r, cfg), f"Nomina_{r['id']}.pdf", "application/pdf", key=f"pn_{r['id']}")
+                ded_sug = round(sbs * 0.055, 2)
+
+                with st.form(f"frm_nom_{ep['id']}_{tnom}"):
+                    f1, f2 = st.columns(2)
+                    dbs = f1.number_input("Deducciones Bs. (IVSS/FAOV/RPE)", min_value=0.0, value=ded_sug, format="%.2f")
+                    rgas = f2.checkbox("Registrar en Gastos y Egresos", value=True)
+                    nbs = round(sbs + bbs + cbs - dbs, 2)
+                    nusd = round(nbs / tbcv, 2) if tbcv > 0 else 0.0
+                    st.info(f"Trabajador: **{ep['nombre']}** | Sueldo+Bono: Bs. {sbs+bbs:,.2f} | Cestaticket: Bs. {cbs:,.2f} | Neto: **Bs. {nbs:,.2f} ($ {nusd:,.2f})**")
+                    if st.form_submit_button("Emitir Recibo de Nomina", type="primary"):
+                        conn = get_conn(); cur = conn.cursor()
+                        dup = cur.execute("SELECT id FROM recibos_nomina WHERE cedula=? AND periodo=? AND tipo_pago=?", (ep["cedula"], pnom, tnom)).fetchone()
+                        if dup:
+                            conn.close()
+                            st.warning(f"Ya existe el recibo NOM-{dup[0]:04d} para {ep['nombre']} ({tnom} - {pnom}). Eliminalo abajo si deseas reemitirlo.")
+                        else:
+                            fh = datetime.now().strftime("%d/%m/%Y")
+                            cur.execute("INSERT INTO recibos_nomina (empleado_id,cedula,nombre,cargo,periodo,fecha_emision,tasa_bcv,sueldo_bs,bono_bs,cestaticket_bs,deducciones_bs,neto_bs,neto_usd,tipo_pago) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (ep["id"], ep["cedula"], ep["nombre"], ep["cargo"], pnom, fh, tbcv, sbs, bbs, cbs, dbs, nbs, nusd, tnom))
+                            if rgas and nbs > 0:
+                                cur.execute("INSERT INTO gastos (fecha,periodo,categoria,descripcion,proveedor,metodo_pago,referencia,moneda,monto,monto_usd,tasa_aplicada) VALUES (?,?,?,?,?,?,?,?,?,?,?)", (fh, pnom, "Vigilancia y Seguridad", f"Nomina {tnom} - {ep['nombre']}", ep["nombre"], "Transferencia", "", "BS", nbs, nusd, tbcv))
+                            conn.commit(); conn.close(); limpiar_caches()
+                            st.success(f"Recibo emitido para {ep['nombre']}.")
+                            st.rerun()
+
+            recs = cached_query(_mandante=get_mandante_activo(), sql="SELECT * FROM recibos_nomina ORDER BY id DESC LIMIT 40")
+            if recs:
+                st.markdown("#### Recibos Emitidos")
+                for r in recs:
+                    c1, c2, c3 = st.columns([4, 1, 1])
+                    c1.write(f"**NOM-{r['id']:04d}** | {r['nombre']} ({r['cedula']}) | {r['tipo_pago']} ({r['periodo']}) | **Bs. {float(r['neto_bs']):,.2f}**")
+                    c2.download_button("PDF", generar_recibo_nomina_pdf(r, cfg), f"Nomina_{r['cedula']}_{r['id']}.pdf", "application/pdf", key=f"pn_{r['id']}")
+                    if c3.button("Eliminar", key=f"del_nom_{r['id']}"):
+                        conn = get_conn()
+                        conn.execute("DELETE FROM recibos_nomina WHERE id=?", (r["id"],))
+                        conn.commit(); conn.close(); limpiar_caches()
+                        st.rerun()
         with t3:
             emps_l = cached_query(_mandante=get_mandante_activo(), sql="SELECT * FROM empleados WHERE activo=1 ORDER BY nombre")
             if emps_l:
