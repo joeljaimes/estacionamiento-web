@@ -1685,7 +1685,10 @@ with st.sidebar:
             limpiar_caches(); st.rerun()
 
 if st.session_state.rol is None:
-    if not es_gerencia and not es_dev:
+    _qp = st.query_params
+    _es_ger = str(_qp.get("gerencia", "")).strip() == "1"
+    _es_dev = str(_qp.get("dev", "")).strip() == "1"
+    if not _es_ger and not _es_dev:
         with st.container(border=True):
             st.markdown("#### Ingreso de Usuario (Puestos Fijos)")
             c_m1, c_m2 = st.columns(2)
@@ -1701,7 +1704,7 @@ if st.session_state.rol is None:
                     st.rerun()
                 else:
                     st.error("Puesto o clave incorrecta.")
-    elif es_gerencia:
+    elif _es_ger:
         with st.container(border=True):
             st.markdown("#### Acceso Administrativo (Gerencia)")
             ap_mov = st.text_input("Clave de Administrador", type="password", key="mov_admin_pass")
