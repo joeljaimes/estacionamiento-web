@@ -1952,17 +1952,20 @@ elif st.session_state.rol == "admin":
 
         st.markdown("""
         <style>
-        div[data-testid="stFormSubmitButton"] > button,
-        .stMainBlockContainer .stButton > button {
+        .stMainBlockContainer div[data-testid="stFormSubmitButton"] > button,
+        .stMainBlockContainer div[data-testid="stButton"] > button {
             pointer-events: none !important;
             opacity: 0.42 !important;
             filter: grayscale(80%) !important;
         }
-        div[class*="btn_act_lic"] button,
-        div[data-testid="stDownloadButton"] > button {
+        .stMainBlockContainer div[class*="btn_act_lic"] div[data-testid="stButton"] > button,
+        .stMainBlockContainer div[data-testid="stDownloadButton"] > button {
             pointer-events: auto !important;
             opacity: 1 !important;
             filter: none !important;
+            background-color: #1D4ED8 !important;
+            color: #FFFFFF !important;
+            border-color: #1D4ED8 !important;
         }
         </style>
         """, unsafe_allow_html=True)
