@@ -1653,6 +1653,10 @@ elif st.session_state.rol == "admin":
                     df_ver = df_ver.iloc[sorted(range(len(df_ver)), key=lambda i: _key_puesto_adm(df_ver.iloc[i]))].reset_index(drop=True)
                 elif orden_adm == "Puesto (Descendente)":
                     df_ver = df_ver.iloc[sorted(range(len(df_ver)), key=lambda i: _key_puesto_adm(df_ver.iloc[i]), reverse=True)].reset_index(drop=True)
+                def _fmt_puesto_ord(val):
+                    s = str(val).strip()
+                    return s.zfill(3) if s.isdigit() else s
+                df_ver["Puesto"] = df_ver["Puesto"].apply(_fmt_puesto_ord)
                 elif orden_adm == "Saldo USD (Mayor a menor)":
                     df_ver = df_ver.sort_values(by=["Saldo USD", "Puesto"], ascending=[False, True]).reset_index(drop=True)
                 elif orden_adm == "Saldo USD (Menor a mayor)":
