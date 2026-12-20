@@ -1930,23 +1930,43 @@ elif st.session_state.rol == "admin":
                         st.success(f"Se eliminaron {len(ids_del)} puesto(s) correctamente.")
                         st.rerun()
 
-        fc1, fc2 = st.columns([2, 1])
+        fc1, fc2, fc3 = st.columns([2, 1, 1.2])
         bq = fc1.text_input("Buscar puesto, nombre o cedula").strip().lower()
         ft = fc2.selectbox("Filtrar Vehiculo", ["Todos", "Carro", "Moto"])
+        ord_u = fc3.selectbox("Ordenar por", ["Puesto (Ascendente)", "Puesto (Descendente)", "Nombre (A-Z)", "Saldo USD (Mayor a menor)"], key="adm_ord_usr_master")
 
         ulista = cached_query(_mandante=get_mandante_activo(), sql="SELECT * FROM usuarios ORDER BY puesto ASC")
 
         if ulista:
+            def _key_u_master(item):
+                es_m = 1 if str(item.get("tipo_vehiculo", "Carro")).strip() == "Moto" else 0
+                p_raw = str(item.get("puesto", "")).strip()
+                digs = "".join(ch for ch in p_raw if ch.isdigit())
+                num = int(digs) if digs else 999999
+                return (es_m, num, p_raw)
+
             for u in ulista:
                 u["tipo_vehiculo"] = u.get("tipo_vehiculo") or "Carro"
                 u["placa_vehiculo"] = u.get("placa_vehiculo") or ""
                 u["banco"] = u.get("banco") or ""
                 u["cuenta"] = u.get("cuenta") or ""
+
+            if ord_u == "Puesto (Ascendente)":
+                ulista = sorted(ulista, key=_key_u_master)
+            elif ord_u == "Puesto (Descendente)":
+                ulista = sorted(ulista, key=_key_u_master, reverse=True)
+            elif ord_u == "Nombre (A-Z)":
+                ulista = sorted(ulista, key=lambda x: str(x.get("nombre", "")).lower())
+            elif ord_u == "Saldo USD (Mayor a menor)":
+                ulista = sorted(ulista, key=lambda x: float(x.get("saldo_usd") or 0), reverse=True)
+
             filt = [u for u in ulista if (ft == "Todos" or u["tipo_vehiculo"] == ft) and (not bq or bq in u["puesto"].lower() or bq in u["nombre"].lower() or bq in str(u.get("cedula", "")).lower() or bq in str(u.get("placa_vehiculo", "")).lower())]
             if filt:
+                df_u_show = pd.DataFrame(filt).copy()
+                df_u_show["puesto"] = df_u_show["puesto"].apply(lambda v: str(v).strip().zfill(3) if str(v).strip().isdigit() else str(v).strip())
                 cols_u = ["puesto", "tipo_vehiculo", "placa_vehiculo", "nombre", "cedula", "telefono", "email", "banco", "cuenta", "deuda_inicial", "deuda_inicial_usd", "saldo", "saldo_usd"]
-                st.dataframe(pd.DataFrame(filt)[cols_u], use_container_width=True, hide_index=True)
-            ops = {f"{u['puesto']} ({u['tipo_vehiculo']}) - {u['nombre']}": u for u in ulista}
+                st.dataframe(df_u_show[cols_u], use_container_width=True, hide_index=True)
+            ops = {f"{(str(u['puesto']).strip().zfill(3) if str(u['puesto']).strip().isdigit() else u['puesto'])} ({u['tipo_vehiculo']}) - {u['nombre']}": u for u in ulista}
             ued = ops[st.selectbox("Editar Puesto", list(ops.keys()))]
             col_ed_form, col_del_u = st.columns([3, 1])
             with col_ed_form:
