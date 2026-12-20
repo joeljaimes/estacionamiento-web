@@ -2937,22 +2937,22 @@ elif st.session_state.rol == "admin":
                                 })
                         if len(r_str) >= 4 and m_raw > 0 and not ya_conciliado:
                             movs_banco.append({"idx": _i_row, "ref": r_str, "monto": round(m_raw, 2), "fecha": f_val})
-                    conn_b.commit()
-                    pends = [dict(r) for r in conn_b.execute("SELECT p.*, u.nombre AS nu, u.email AS eu, COALESCE(u.tipo_vehiculo,'Carro') AS tv FROM pagos p LEFT JOIN usuarios u ON p.usuario_id=u.id WHERE p.estado='Pendiente' ORDER BY p.id ASC").fetchall()]
-                    conn_b.close()
-                    if ins_mb > 0:
-                        limpiar_caches()
-                        st.success(f"Se guardaron {ins_mb} movimiento(s) nuevo(s) en el Libro Bancario.")
-                    if dups_mb:
-                        st.warning(f"Control de Duplicidad: Se bloquearon {len(dups_mb)} operacion(es) porque ya fueron cargadas o conciliadas anteriormente.")
-                        with st.expander(f"Ver detalle de {len(dups_mb)} operacion(es) omitida(s)", expanded=True):
-                            st.dataframe(pd.DataFrame(dups_mb), use_container_width=True, hide_index=True)
+                        conn_b.commit()
+                        pends = [dict(r) for r in conn_b.execute("SELECT p.*, u.nombre AS nu, u.email AS eu, COALESCE(u.tipo_vehiculo,'Carro') AS tv FROM pagos p LEFT JOIN usuarios u ON p.usuario_id=u.id WHERE p.estado='Pendiente' ORDER BY p.id ASC").fetchall()]
+                        conn_b.close()
+                        if ins_mb > 0:
+                            limpiar_caches()
+                            st.success(f"Se guardaron {ins_mb} movimiento(s) nuevo(s) en el Libro Bancario.")
+                        if dups_mb:
+                            st.warning(f"Control de Duplicidad: Se bloquearon {len(dups_mb)} operacion(es) porque ya fueron cargadas o conciliadas anteriormente.")
+                            with st.expander(f"Ver detalle de {len(dups_mb)} operacion(es) omitida(s)", expanded=True):
+                                st.dataframe(pd.DataFrame(dups_mb), use_container_width=True, hide_index=True)
 
                     st.info(f"Abonos validos en extracto: **{len(movs_banco)}** | Pagos pendientes: **{len(pends)}**")
                     if not pends:
-                        st.success("No hay pagos pendientes por validar.")
+                            st.success("No hay pagos pendientes por validar.")
                     elif not movs_banco:
-                        st.warning("No se detectaron abonos positivos con referencia valida.")
+                            st.warning("No se detectaron abonos positivos con referencia valida.")
                     else:
                         filas_match, usados_bco = [], set()
                         for p in pends:
