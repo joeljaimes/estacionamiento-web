@@ -1,5 +1,13 @@
 ﻿import streamlit as st
-import libsql_experimental as libsql
+try:
+    import libsql_experimental as libsql
+except ImportError:
+    import sqlite3
+    class _LocalLibsql:
+        @staticmethod
+        def connect(database="", auth_token=""):
+            return sqlite3.connect("local_estacionamiento.db", check_same_thread=False)
+    libsql = _LocalLibsql()
 import pandas as pd
 import requests
 import base64
@@ -151,12 +159,15 @@ def get_mandante_activo():
 
 @st.cache_resource
 def _raw_turso_conn(mandante="PRD"):
-    if mandante == "DEV" and "TURSO_DEV_URL" in st.secrets and "TURSO_DEV_TOKEN" in st.secrets:
-        url = st.secrets["TURSO_DEV_URL"].strip()
-        token = st.secrets["TURSO_DEV_TOKEN"].strip()
-    else:
-        url = st.secrets["TURSO_DATABASE_URL"].strip()
-        token = st.secrets["TURSO_AUTH_TOKEN"].strip()
+    try:
+        if mandante == "DEV" and "TURSO_DEV_URL" in st.secrets and "TURSO_DEV_TOKEN" in st.secrets:
+            url = st.secrets["TURSO_DEV_URL"].strip()
+            token = st.secrets["TURSO_DEV_TOKEN"].strip()
+        else:
+            url = st.secrets["TURSO_DATABASE_URL"].strip()
+            token = st.secrets["TURSO_AUTH_TOKEN"].strip()
+    except Exception:
+        url, token = "local_estacionamiento.db", "" 
     return libsql.connect(database=url, auth_token=token)
 
 class NoCloseConn(TursoConnectionWrapper):
@@ -296,6 +307,8 @@ def init_db(mandante='PRD'):
         )
     """)
 
+    cur.execute("""CREATE TABLE IF NOT EXISTS empleados (id INTEGER PRIMARY KEY AUTOINCREMENT, cedula TEXT UNIQUE NOT NULL, nombre TEXT NOT NULL, cargo TEXT DEFAULT 'Vigilante', fecha_ingreso TEXT NOT NULL, banco TEXT DEFAULT '', cuenta TEXT DEFAULT '', sueldo_base_usd REAL DEFAULT 0.0, bono_usd REAL DEFAULT 0.0, cestaticket_usd REAL DEFAULT 40.0, activo INTEGER DEFAULT 1)""")
+    cur.execute("""CREATE TABLE IF NOT EXISTS recibos_nomina (id INTEGER PRIMARY KEY AUTOINCREMENT, empleado_id INTEGER, cedula TEXT, nombre TEXT, cargo TEXT, periodo TEXT NOT NULL, fecha_emision TEXT NOT NULL, tasa_bcv REAL DEFAULT 1.0, sueldo_bs REAL DEFAULT 0.0, bono_bs REAL DEFAULT 0.0, cestaticket_bs REAL DEFAULT 0.0, deducciones_bs REAL DEFAULT 0.0, neto_bs REAL DEFAULT 0.0, neto_usd REAL DEFAULT 0.0, tipo_pago TEXT DEFAULT 'Nomina Regular')""")
     cur.execute("""CREATE TABLE IF NOT EXISTS gastos (id INTEGER PRIMARY KEY AUTOINCREMENT, fecha TEXT NOT NULL, periodo TEXT NOT NULL, categoria TEXT DEFAULT 'Otros Egresos', descripcion TEXT NOT NULL, proveedor TEXT DEFAULT '', metodo_pago TEXT DEFAULT 'Transferencia', banco_origen TEXT DEFAULT '', referencia TEXT DEFAULT '', moneda TEXT DEFAULT 'BS', monto REAL NOT NULL, monto_usd REAL DEFAULT 0.0, tasa_aplicada REAL DEFAULT 1.0)""")
     migraciones = {
         "configuracion": {
@@ -1088,6 +1101,51 @@ def generar_recibo_pdf(p, u, cfg):
     return buf.getvalue()
 
 
+def calcular_beneficios_lottt(f_ing_s, s_bs, b_bs):
+    hoy = datetime.now().date()
+    try: f_ing = datetime.strptime(str(f_ing_s).strip()[:10], "%d/%m/%Y").date()
+    except Exception: f_ing = hoy
+    d_tot = max((hoy - f_ing).days, 0)
+    anios, meses, dias, trim = d_tot // 365, (d_tot % 365) // 30, (d_tot % 365) % 30, d_tot // 90
+    snd = (float(s_bs) + float(b_bs)) / 30.0
+    dbv = min(15 + max(anios - 1, 0), 30) if anios >= 1 else 15
+    sid = snd * (1.0 + (15.0 / 360.0) + (dbv / 360.0))
+    dg = (trim * 15) + (max(anios - 1, 0) * 2)
+    pg, pr = round(dg * sid, 2), round(((anios + (1 if meses >= 6 else 0)) * 30) * sid, 2)
+    dv = min(15 + max(anios - 1, 0), 30) if anios >= 1 else 0
+    mv, mbv = round(dv * snd, 2), round((dbv if anios >= 1 else 0) * snd, 2)
+    return {"anios": anios, "meses": meses, "dias": dias, "dg": dg, "pg": pg, "pr": pr, "dv": dv, "dbv": dbv if anios >= 1 else 0, "mv": mv, "mbv": mbv, "tv": round(mv + mbv, 2)}
+
+def generar_recibo_nomina_pdf(rec, cfg):
+    buf = io.BytesIO()
+    c = canvas.Canvas(buf, pagesize=letter)
+    w, h = letter
+    c.setFillColor(colors.HexColor("#1E3A8A"))
+    c.rect(40, h - 105, w - 80, 65, fill=1, stroke=0)
+    c.setFillColor(colors.white)
+    c.setFont("Helvetica-Bold", 14)
+    c.drawString(55, h - 65, str(cfg.get("nombre_empresa", "Administradora Estacionamiento C.A.")))
+    c.setFont("Helvetica-Bold", 11)
+    c.drawRightString(w - 55, h - 68, "RECIBO DE NOMINA")
+    c.setFont("Helvetica", 9)
+    c.drawRightString(w - 55, h - 84, f"Periodo: {rec.get('periodo', '')} | Nro: NOM-{rec.get('id', 0):04d}")
+    c.setFillColor(colors.black)
+    y = h - 135
+    c.setFont("Helvetica-Bold", 10)
+    c.drawString(50, y, f"Trabajador: {rec.get('nombre', '')} | CI: {rec.get('cedula', '')} | Cargo: {rec.get('cargo', '')}")
+    y -= 25
+    c.setFont("Helvetica", 9.5)
+    for lbl, val in [("Sueldo Base", rec.get("sueldo_bs", 0)), ("Bonificacion", rec.get("bono_bs", 0)), ("Cestaticket (No Salarial)", rec.get("cestaticket_bs", 0)), ("(-) Deducciones IVSS/FAOV/RPE", -float(rec.get("deducciones_bs", 0)))]:
+        if float(val) != 0:
+            c.drawString(50, y, lbl)
+            c.drawRightString(w - 50, y, f"Bs. {float(val):,.2f}")
+            y -= 16
+    y -= 12
+    c.setFont("Helvetica-Bold", 11)
+    c.drawString(50, y, f"NETO A PAGAR: Bs. {float(rec.get('neto_bs', 0)):,.2f} ($ {float(rec.get('neto_usd', 0)):,.2f} USD)")
+    c.showPage(); c.save(); buf.seek(0)
+    return buf.getvalue()
+
 def enviar_correo(dest, asunto, html, cfg, pdf_bytes=None, pdf_nom="recibo.pdf"):
     key = (cfg.get("resend_api_key") or "").strip()
     if not key:
@@ -1609,7 +1667,7 @@ elif st.session_state.rol == "usuario":
                 conn.commit(); conn.close(); limpiar_caches(); st.success("Datos actualizados.")
 
 elif st.session_state.rol == "admin":
-    sec_a = st.sidebar.radio("Modulos Administracion", ["Resumen y Reportes","Tasa BCV","Tarifas Carros y Motos","Puestos y Usuarios","Facturacion y Deudas","Validacion de Pagos","Gastos y Egresos","Estado de Resultado","Conciliacion Bancaria","Configuracion"])
+    sec_a = st.sidebar.radio("Modulos Administracion", ["Resumen y Reportes","Tasa BCV","Tarifas Carros y Motos","Puestos y Usuarios","Facturacion y Deudas","Validacion de Pagos","Gastos y Egresos","Nomina y RRHH","Estado de Resultado","Conciliacion Bancaria","Configuracion"])
 
     if sec_a == "Resumen y Reportes":
         res_u_list = cached_query(_mandante=get_mandante_activo(), sql="SELECT puesto, COALESCE(tipo_vehiculo,'Carro') AS tv, nombre, cedula, telefono, email, deuda_inicial_usd, saldo, saldo_usd FROM usuarios WHERE activo=1 ORDER BY saldo_usd DESC, puesto ASC")
@@ -2261,6 +2319,68 @@ elif st.session_state.rol == "admin":
                     st.rerun()
                 if b2.form_submit_button("Eliminar Gasto"):
                     conn = get_conn(); conn.execute("DELETE FROM gastos WHERE id=?", (gsel["id"],)); conn.commit(); conn.close(); st.warning("Gasto eliminado."); limpiar_caches(); st.rerun()
+    elif sec_a == "Nomina y RRHH":
+        st.subheader("Gestion de Nomina, Antiguedad y Vacaciones (LOTTT)")
+        tbcv = float(cfg.get("tasa_bcv") or 1.0)
+        t1, t2, t3 = st.tabs(["1. Empleados", "2. Recibo de Nomina", "3. Antiguedad y Vacaciones"])
+        with t1:
+            with st.form("f_nemp", clear_on_submit=True):
+                c1, c2, c3, c4 = st.columns(4)
+                eced = c1.text_input("Cedula").strip().upper()
+                enom = c2.text_input("Nombre").strip()
+                ecar = c3.text_input("Cargo", value="Vigilante").strip()
+                eing = c4.date_input("Ingreso", value=datetime.now(), format="DD/MM/YYYY")
+                s1, s2, s3 = st.columns(3)
+                esue = s1.number_input("Sueldo (USD)", min_value=0.0, value=150.0, format="%.2f")
+                ebon = s2.number_input("Bono (USD)", min_value=0.0, value=50.0, format="%.2f")
+                eces = s3.number_input("Cestaticket (USD)", min_value=0.0, value=40.0, format="%.2f")
+                if st.form_submit_button("Guardar Empleado", type="primary"):
+                    if eced and enom:
+                        try:
+                            conn = get_conn()
+                            conn.execute("INSERT INTO empleados (cedula,nombre,cargo,fecha_ingreso,sueldo_base_usd,bono_usd,cestaticket_usd,activo) VALUES (?,?,?,?,?,?,?,1)", (eced, enom, ecar, eing.strftime("%d/%m/%Y"), esue, ebon, eces))
+                            conn.commit(); conn.close(); limpiar_caches(); st.success("Guardado."); st.rerun()
+                        except Exception: st.error("Cedula duplicada.")
+            emps = cached_query(_mandante=get_mandante_activo(), sql="SELECT * FROM empleados WHERE activo=1 ORDER BY nombre")
+            if emps: st.dataframe(pd.DataFrame(emps)[["cedula", "nombre", "cargo", "fecha_ingreso", "sueldo_base_usd", "bono_usd", "cestaticket_usd"]], use_container_width=True, hide_index=True)
+        with t2:
+            emps_n = cached_query(_mandante=get_mandante_activo(), sql="SELECT * FROM empleados WHERE activo=1 ORDER BY nombre")
+            if emps_n:
+                ops_n = {f"{e['cedula']} - {e['nombre']}": e for e in emps_n}
+                ep = ops_n[st.selectbox("Trabajador", list(ops_n.keys()), key="sen")]
+                c1, c2, c3 = st.columns(3)
+                pnom = fmt_periodo(c1.text_input("Periodo", value=datetime.now().strftime("%m/%Y"), key="pnm"))
+                tnom = c2.selectbox("Tipo Pago", ["Quincena 1 (50%)", "Quincena 2 (50%)", "Mes Completo (100%)", "Solo Cestaticket"])
+                fac = 0.5 if "Quincena" in tnom else (0.0 if tnom == "Solo Cestaticket" else 1.0)
+                sbs, bbs = round(float(ep["sueldo_base_usd"]) * fac * tbcv, 2), round(float(ep["bono_usd"]) * fac * tbcv, 2)
+                cbs = round(float(ep["cestaticket_usd"]) * (1.0 if tnom != "Quincena 1 (50%)" else 0.0) * tbcv, 2)
+                dbs = c3.number_input("Deducciones Bs.", min_value=0.0, value=round(sbs * 0.055, 2), format="%.2f")
+                nbs = round(sbs + bbs + cbs - dbs, 2)
+                nusd = round(nbs / tbcv, 2) if tbcv > 0 else 0.0
+                st.info(f"Neto a Pagar: **Bs. {nbs:,.2f} ($ {nusd:,.2f})**")
+                rgas = st.checkbox("Registrar en Gastos y Egresos", value=True)
+                if st.button("Emitir Recibo", type="primary"):
+                    fh = datetime.now().strftime("%d/%m/%Y")
+                    conn = get_conn(); cur = conn.cursor()
+                    cur.execute("INSERT INTO recibos_nomina (empleado_id,cedula,nombre,cargo,periodo,fecha_emision,tasa_bcv,sueldo_bs,bono_bs,cestaticket_bs,deducciones_bs,neto_bs,neto_usd,tipo_pago) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (ep["id"], ep["cedula"], ep["nombre"], ep["cargo"], pnom, fh, tbcv, sbs, bbs, cbs, dbs, nbs, nusd, tnom))
+                    if rgas and nbs > 0: cur.execute("INSERT INTO gastos (fecha,periodo,categoria,descripcion,proveedor,metodo_pago,referencia,moneda,monto,monto_usd,tasa_aplicada) VALUES (?,?,?,?,?,?,?,?,?,?,?)", (fh, pnom, "Vigilancia y Seguridad", f"Nomina {tnom} - {ep['nombre']}", ep["nombre"], "Transferencia", "", "BS", nbs, nusd, tbcv))
+                    conn.commit(); conn.close(); limpiar_caches(); st.success("Emitido."); st.rerun()
+            for r in cached_query(_mandante=get_mandante_activo(), sql="SELECT * FROM recibos_nomina ORDER BY id DESC LIMIT 30"):
+                c1, c2 = st.columns([4, 1])
+                c1.write(f"**NOM-{r['id']:04d}** | {r['nombre']} | {r['tipo_pago']} ({r['periodo']}) | Bs. {float(r['neto_bs']):,.2f}")
+                c2.download_button("PDF", generar_recibo_nomina_pdf(r, cfg), f"Nomina_{r['id']}.pdf", "application/pdf", key=f"pn_{r['id']}")
+        with t3:
+            emps_l = cached_query(_mandante=get_mandante_activo(), sql="SELECT * FROM empleados WHERE activo=1 ORDER BY nombre")
+            if emps_l:
+                ops_l = {f"{e['cedula']} - {e['nombre']} ({e['fecha_ingreso']})": e for e in emps_l}
+                el = ops_l[st.selectbox("Trabajador", list(ops_l.keys()), key="sel_lt")]
+                c = calcular_beneficios_lottt(el["fecha_ingreso"], float(el["sueldo_base_usd"]) * tbcv, float(el["bono_usd"]) * tbcv)
+                k1, k2, k3 = st.columns(3)
+                k1.metric("Antiguedad", f"{c['anios']}a {c['meses']}m {c['dias']}d")
+                k2.metric("Prestaciones Art. 142", f"Bs. {max(c['pg'], c['pr']):,.2f}")
+                k3.metric("Vacaciones + Bono", f"Bs. {c['tv']:,.2f}", f"{c['dv']} dias")
+                st.write(f"Garantia ({c['dg']}d): Bs. {c['pg']:,.2f} | Retroactivo: Bs. {c['pr']:,.2f} | Vacaciones ({c['dv']}d): Bs. {c['mv']:,.2f} | Bono Vac. ({c['dbv']}d): Bs. {c['mbv']:,.2f}")
+
     elif sec_a == "Estado de Resultado":
         render_estado_resultado_ui(cfg, key_pref="adm")
 
