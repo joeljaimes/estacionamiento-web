@@ -1814,36 +1814,7 @@ elif st.session_state.rol == "usuario":
             d4.metric("Relacion Tasa Bs./USD", f"Bs. {tasa_rel_tot:,.2f}", f"BCV: Bs. {tasa_bcv_act:,.2f}")
 
     
-        st.divider()
-        st.subheader("Estado de Licencia del Sistema")
-        inf_c = evaluar_estado_licencia(cfg)
-        st.write(f"**Estado actual:** `{inf_c['estado']}` | **Vigencia hasta:** `{inf_c['vence']}`")
-        lc1, lc2 = st.columns([3, 1])
-        tok_cfg = lc1.text_input("Codigo de Licencia de Activacion", placeholder="AAAA-MM-DD:CODIGO", key="inp_tok_lic_cfg")
-        if lc2.button("Aplicar Codigo", key="btn_act_lic_cfg", use_container_width=True):
-            ok_l, n_fecha, msg_l = validar_token_licencia(tok_cfg, cfg.get("rif", ""))
-            if ok_l:
-                conn = get_conn()
-                conn.execute("UPDATE configuracion SET licencia_vence = ?", (n_fecha,))
-                conn.commit()
-                conn.close()
-                limpiar_caches()
-                st.success(f"Licencia renovada hasta {fmt_fecha(n_fecha)}.")
-                st.rerun()
-            else:
-                st.error(msg_l)
-
-        if st.session_state.get("dev_auth", False):
-            with st.expander("Generador de Codigos de Licencia (Uso Exclusivo Desarrollador)"):
-                st.caption("Genere aqui el codigo de activacion para esta empresa tras confirmar su pago.")
-                g1, g2 = st.columns(2)
-                f_nueva_lic = g1.date_input("Nueva Fecha de Vencimiento", value=datetime.now(), format="DD/MM/YYYY", key="dev_f_lic")
-                rif_obj = g2.text_input("RIF de la Empresa a Licenciar", value=cfg.get("rif", ""), key="dev_rif_lic")
-                tok_generado = generar_token_licencia(f_nueva_lic.strftime("%Y-%m-%d"), rif_obj)
-                st.code(tok_generado, language="text")
-                st.caption("Copie este codigo y envieselo al administrador de la empresa. Esta vinculado exclusivamente a su RIF y fecha.")
-
-        if st.session_state.get("dev_auth", False):
+            if st.session_state.get("dev_auth", False):
                 fc1, fc2, fc3, fc4 = st.columns([2, 1, 1, 1])
                 busq_p = fc1.text_input("Buscar por puesto o usuario", key="usr_busq_deuda").strip().lower()
                 filtro_tv = fc2.selectbox("Tipo de Vehiculo", ["Todos", "Carro", "Moto"], key="usr_tv_deuda")
