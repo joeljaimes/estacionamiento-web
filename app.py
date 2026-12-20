@@ -1573,7 +1573,21 @@ div[data-testid="stForm"], div[data-testid="stExpander"] {{
     border-radius: 4px;
 }}
 /* Ocultar acciones internas de Streamlit conservando boton lateral en movil */
-[data-testid="stToolbarActions"], [data-testid="stMainMenu"], [data-testid="stDecoration"], [data-testid="stStatusWidget"], #MainMenu, footer {{
+[data-testid="stToolbarActions"], [data-testid="stMainMenu"], [data-testid="stDecoration"], [data-testid="stStatusWidget"], 
+.viewerBadge_container__r5tak,
+.viewerBadge_link__qRIco,
+div[class*="viewerBadge"],
+div[data-testid="stStatusWidget"],
+.stAppDeployButton,
+button[title="Manage app"],
+a[href*="share.streamlit.io"],
+iframe[title="streamlit_app_badge"] {
+    display: none !important;
+    visibility: hidden !important;
+    opacity: 0 !important;
+    pointer-events: none !important;
+}
+#MainMenu, footer {{
     display: none !important;
     visibility: hidden !important;
 }}
