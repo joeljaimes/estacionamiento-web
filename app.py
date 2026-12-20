@@ -2882,16 +2882,18 @@ elif st.session_state.rol == "admin":
                     with st.expander("Vista previa del extracto", expanded=False):
                         st.dataframe(dfb.head(8), use_container_width=True, hide_index=True)
                     cols_b = list(dfb.columns)
-                    idx_ref = next((i for i, c in enumerate(cols_b) if any(k in str(c).lower() for k in ["ref", "doc", "comp", "oper", "nro"])), 0)
-                    idx_mto = next((i for i, c in enumerate(cols_b) if any(k in str(c).lower() for k in ["cred", "abon", "haber", "monto", "import", "valor", "depos"])), min(1, len(cols_b)-1))
                     idx_fch = next((i for i, c in enumerate(cols_b) if any(k in str(c).lower() for k in ["fech", "date", "dia"])), 0)
-                    idx_dsc = next((i for i, c in enumerate(cols_b) if any(k in str(c).lower() for k in ["desc", "conc", "det", "mov"])), min(2, len(cols_b)-1))
+                    idx_ref = next((i for i, c in enumerate(cols_b) if i != idx_fch and any(k in str(c).lower() for k in ["ref", "doc", "comp", "oper", "nro", "num"])), min(1, len(cols_b)-1))
+                    idx_mto = next((i for i, c in enumerate(cols_b) if i not in (idx_fch, idx_ref) and any(k in str(c).lower() for k in ["cred", "abon", "haber", "monto", "import", "valor", "depos", "bs", "boliv", "mov"])), len(cols_b)-1)
+                    idx_dsc = next((i for i, c in enumerate(cols_b) if i not in (idx_fch, idx_ref, idx_mto) and any(k in str(c).lower() for k in ["desc", "conc", "det", "glosa", "obs"])), min(2, len(cols_b)-1))
                     c1, c2, c3, c4 = st.columns([2, 2, 2, 1])
                     cref = c1.selectbox("Columna Referencia", cols_b, index=idx_ref)
                     cmto = c2.selectbox("Columna Monto / Abono (Bs.)", cols_b, index=idx_mto)
                     cfch = c3.selectbox("Columna Fecha", ["(Ninguna)"] + cols_b, index=idx_fch + 1)
                     tol_bs = c4.number_input("Tolerancia Bs.", min_value=0.0, value=0.50, step=0.10, format="%.2f")
                     cdsc = st.selectbox("Columna Descripcion (Opcional)", ["(Ninguna)"] + cols_b, index=idx_dsc + 1)
+                    if cmto == cfch or cmto == cref:
+                        st.error("Atencion: La 'Columna Monto / Abono (Bs.)' coincide con Fecha o Referencia. Seleccione la columna correcta de bolívares antes de procesar.")
 
                     movs_banco = []
                     dups_mb = []
