@@ -48,7 +48,13 @@ div[data-testid="stStatusWidget"],
 div[class*="viewerBadge"],
 button[title="Manage app"],
 a[href*="share.streamlit.io"],
-iframe[title="streamlit_app_badge"] {
+iframe[title="streamlit_app_badge"],
+div[class*="manageApp"],
+div[class*="ManageApp"],
+button[class*="manageApp"],
+button[data-testid="manage-app-button"],
+div[data-testid="stBottomBlockContainer"] + div,
+.stApp > div:last-child > div[style*="fixed"] {
     display: none !important;
     visibility: hidden !important;
     opacity: 0 !important;
