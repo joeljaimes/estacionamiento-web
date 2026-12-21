@@ -2003,7 +2003,19 @@ elif st.session_state.rol == "usuario":
                 conn.commit(); conn.close(); limpiar_caches(); st.success("Datos actualizados.")
 
 elif st.session_state.rol == "admin":
-    if st.button("Cerrar Sesion", key="btn_cerrar_top_a"):
+    if st.session_state.get("dev_auth", False):
+        c_m1, c_m2 = st.columns([2, 1])
+        m_actual = st.session_state.get("mandante", "PRD")
+        nuevo_m = c_m1.selectbox("Mandante Activo (Entorno)", ["PRD", "DEV"], index=0 if m_actual == "PRD" else 1, key="sel_mandante_top")
+        if nuevo_m != m_actual:
+            st.session_state.mandante = nuevo_m
+            limpiar_caches()
+            st.rerun()
+        if c_m2.button("Cerrar Sesion", key="btn_cerrar_top_a", use_container_width=True):
+            st.session_state.rol = None
+            st.session_state.dev_auth = False
+            st.rerun()
+    elif st.button("Cerrar Sesion", key="btn_cerrar_top_a"):
         st.session_state.rol = None
         st.rerun()
     info_lic = evaluar_estado_licencia(cfg)
