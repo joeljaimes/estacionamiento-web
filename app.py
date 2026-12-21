@@ -88,6 +88,7 @@ BANCOS_VENEZUELA = [
 ]
 
 TIPOS_VEHICULO = ["Carro", "Moto"]
+SUBTIPOS_VEHICULO = ["", "Sedan", "Camioneta", "Deportivo", "Hatchback / Compacto", "Pick-Up", "Moto Paseo / Scooter", "Moto Deportiva / Alta Cilindrada"]
 CATEGORIAS_GASTO = ["Vigilancia y Seguridad","Limpieza y Mantenimiento","Servicios Publicos (Luz/Agua/Internet)","Reparaciones e Infraestructura","Administracion y Papeleria","Impuestos y Comisiones Bancarias","Otros Egresos"]
 METODOS_PAGO = ["Transferencia", "Pago Movil", "Efectivo USD", "Efectivo Bs.", "Zelle"]
 def formatear_puesto_vehiculo(puesto_raw, tipo_vehiculo):
@@ -351,6 +352,9 @@ def init_db(mandante='PRD'):
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             puesto TEXT UNIQUE NOT NULL,
             tipo_vehiculo TEXT DEFAULT 'Carro',
+            subtipo_vehiculo TEXT DEFAULT '',
+            marca_vehiculo TEXT DEFAULT '',
+            modelo_vehiculo TEXT DEFAULT '',
             placa_vehiculo TEXT DEFAULT '',
             nombre TEXT NOT NULL,
             cedula TEXT DEFAULT '',
@@ -439,6 +443,9 @@ def init_db(mandante='PRD'):
         },
         "usuarios": {
             "tipo_vehiculo": "TEXT DEFAULT 'Carro'",
+            "subtipo_vehiculo": "TEXT DEFAULT ''",
+            "marca_vehiculo": "TEXT DEFAULT ''",
+            "modelo_vehiculo": "TEXT DEFAULT ''",
             "placa_vehiculo": "TEXT DEFAULT ''",
             "deuda_inicial": "REAL DEFAULT 0.0",
             "deuda_inicial_usd": "REAL DEFAULT 0.0",
@@ -2030,8 +2037,12 @@ elif st.session_state.rol == "usuario":
             md1, md2 = st.columns(2)
             em_u = md1.text_input("Correo", value=usr.get("email", ""))
             tl_u = md2.text_input("Telefono", value=usr.get("telefono", ""))
+            mv1, mv2, mv3, mv4 = st.columns(4)
+            mc_u = mv1.text_input("Marca Vehiculo", value=usr.get("marca_vehiculo") or "").strip().upper()
+            mo_u = mv2.text_input("Modelo Vehiculo", value=usr.get("modelo_vehiculo") or "").strip().upper()
+            sb_u = mv3.selectbox("Sub-clasificacion", SUBTIPOS_VEHICULO, index=SUBTIPOS_VEHICULO.index(usr.get("subtipo_vehiculo") or "") if (usr.get("subtipo_vehiculo") or "") in SUBTIPOS_VEHICULO else 0)
+            pl_u = mv4.text_input("Placa / Nro. Vehiculo", value=usr.get("placa_vehiculo") or "").strip().upper()
             md3, md4 = st.columns(2)
-            pl_u = md3.text_input("Placa / Nro. Vehiculo o Moto", value=usr.get("placa_vehiculo", "")).strip().upper()
             bco_act = usr.get("banco", "")
             idx_bco_u = BANCOS_VENEZUELA.index(bco_act) if bco_act in BANCOS_VENEZUELA else 0
             bc_u = md4.selectbox("Nombre del Banco", [""] + BANCOS_VENEZUELA, index=(idx_bco_u + 1) if bco_act in BANCOS_VENEZUELA else 0)
@@ -2039,7 +2050,7 @@ elif st.session_state.rol == "usuario":
             cl_u = st.text_input("Nueva Clave (dejar vacio para conservar actual)", value="", type="password")
             if st.form_submit_button("Guardar", type="primary"):
                 conn = get_conn()
-                conn.execute("UPDATE usuarios SET email=?, telefono=?, placa_vehiculo=?, banco=?, cuenta=?, clave=? WHERE id=?", (em_u.strip(), tl_u.strip(), pl_u, bc_u, cta_u, hash_clave(cl_u) if cl_u.strip() else usr.get("clave"), usr["id"]))
+                conn.execute("UPDATE usuarios SET email=?, telefono=?, marca_vehiculo=?, modelo_vehiculo=?, subtipo_vehiculo=?, placa_vehiculo=?, banco=?, cuenta=?, clave=? WHERE id=?", (em_u.strip(), tl_u.strip(), mc_u, mo_u, sb_u, pl_u, bc_u, cta_u, hash_clave(cl_u) if cl_u.strip() else usr.get("clave"), usr["id"]))
                 conn.commit(); conn.close(); limpiar_caches(); st.success("Datos actualizados.")
 
 elif st.session_state.rol == "admin":
@@ -2298,8 +2309,12 @@ elif st.session_state.rol == "admin":
                 c1, c2, c3, c4 = st.columns(4)
                 pn = c1.text_input("Puesto").strip().upper()
                 tvn = c2.selectbox("Vehiculo", TIPOS_VEHICULO)
-                pln = c3.text_input("Placa / Nro. Vehiculo o Moto").strip().upper()
+                subn = c3.selectbox("Sub-clasificacion", SUBTIPOS_VEHICULO)
                 nn = c4.text_input("Nombre").strip()
+                cv1, cv2, cv3 = st.columns(3)
+                marcan = cv1.text_input("Marca (Ej: Toyota, Ford)").strip().upper()
+                modelon = cv2.text_input("Modelo (Ej: Corolla, Explorer)").strip().upper()
+                pln = cv3.text_input("Placa / Nro. Vehiculo o Moto").strip().upper()
                 c5, c6, c7, c8 = st.columns(4)
                 cn = c5.text_input("Cedula / RIF").strip()
                 tn = c6.text_input("Telefono").strip()
@@ -2317,7 +2332,7 @@ elif st.session_state.rol == "admin":
                         pn_fmt = formatear_puesto_vehiculo(pn, tvn)
                         try:
                             conn = get_conn()
-                            conn.execute("INSERT INTO usuarios (puesto,tipo_vehiculo,placa_vehiculo,nombre,cedula,telefono,email,banco,cuenta,clave,deuda_inicial,deuda_inicial_usd,saldo,saldo_usd) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (pn_fmt, tvn, pln, nn, cn, tn, en, bcon, ctan, hash_clave(cln or "1234"), dbs, dusd, dbs, dusd))
+                            conn.execute("INSERT INTO usuarios (puesto,tipo_vehiculo,subtipo_vehiculo,marca_vehiculo,modelo_vehiculo,placa_vehiculo,nombre,cedula,telefono,email,banco,cuenta,clave,deuda_inicial,deuda_inicial_usd,saldo,saldo_usd) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (pn_fmt, tvn, subn, marcan, modelon, pln, nn, cn, tn, en, bcon, ctan, hash_clave(cln or "1234"), dbs, dusd, dbs, dusd))
                             conn.commit(); conn.close(); st.success(f"Puesto {pn_fmt} creado."); limpiar_caches(); st.rerun()
                         except Exception: st.error("Ese puesto ya existe.")
         with st.expander("2. Generar Correlativo de Puestos de Moto (M-01 al M-50)"):
@@ -2351,8 +2366,8 @@ elif st.session_state.rol == "admin":
                     st.rerun()
 
         with st.expander("3. Carga Masiva de Puestos desde Excel / CSV"):
-            st.caption("Columnas: puesto, tipo_vehiculo, placa_vehiculo, nombre, cedula, telefono, email, banco, cuenta, deuda_inicial_usd, deuda_inicial")
-            plantilla = pd.DataFrame([{"puesto": "30", "tipo_vehiculo": "Carro", "placa_vehiculo": "AB123CD", "nombre": "Juan Perez", "cedula": "V-12345678", "telefono": "0414-0000000", "email": "correo@ejemplo.com", "banco": "0102 - BANCO DE VENEZUELA", "cuenta": "01020000000000000000", "deuda_inicial_usd": 0.0, "deuda_inicial": 0.0}])
+            st.caption("Columnas: puesto, tipo_vehiculo, subtipo_vehiculo, marca_vehiculo, modelo_vehiculo, placa_vehiculo, nombre, cedula, telefono, email, banco, cuenta, deuda_inicial_usd, deuda_inicial")
+            plantilla = pd.DataFrame([{"puesto": "30", "tipo_vehiculo": "Carro", "subtipo_vehiculo": "Sedan", "marca_vehiculo": "TOYOTA", "modelo_vehiculo": "COROLLA", "placa_vehiculo": "AB123CD", "nombre": "Juan Perez", "cedula": "V-12345678", "telefono": "0414-0000000", "email": "correo@ejemplo.com", "banco": "0102 - BANCO DE VENEZUELA", "cuenta": "01020000000000000000", "deuda_inicial_usd": 0.0, "deuda_inicial": 0.0}])
             b_pl = io.BytesIO()
             with pd.ExcelWriter(b_pl, engine="openpyxl") as w: plantilla.to_excel(w, index=False)
             st.download_button("Descargar Plantilla Excel", b_pl.getvalue(), "Plantilla_Puestos.xlsx")
@@ -2371,6 +2386,9 @@ elif st.session_state.rol == "admin":
                     raw_tv = "" if pd.isna(r.get("tipo_vehiculo")) else str(r.get("tipo_vehiculo")).strip().capitalize()
                     tv = raw_tv if raw_tv in TIPOS_VEHICULO else "Carro"
                     pst = formatear_puesto_vehiculo(raw_p, tv)
+                    sub_xl = "" if pd.isna(r.get("subtipo_vehiculo")) else str(r.get("subtipo_vehiculo")).strip()
+                    mrc_xl = "" if pd.isna(r.get("marca_vehiculo")) else str(r.get("marca_vehiculo")).strip().upper()
+                    mod_xl = "" if pd.isna(r.get("modelo_vehiculo")) else str(r.get("modelo_vehiculo")).strip().upper()
                     plc = "" if pd.isna(r.get("placa_vehiculo")) else str(r.get("placa_vehiculo")).strip().upper()
                     ced = "" if pd.isna(r.get("cedula")) else str(r.get("cedula")).strip()
                     tel = "" if pd.isna(r.get("telefono")) else str(r.get("telefono")).strip()
@@ -2384,11 +2402,11 @@ elif st.session_state.rol == "admin":
                     elif d_bs > 0 and d_usd == 0.0 and tasa_imp > 0: d_usd = round(d_bs / tasa_imp, 2)
                     ex_r = cur.execute("SELECT id FROM usuarios WHERE UPPER(puesto)=?", (pst,)).fetchone()
                     if ex_r and act_exist:
-                        cur.execute("UPDATE usuarios SET tipo_vehiculo=?, placa_vehiculo=?, nombre=?, cedula=?, telefono=?, email=?, banco=?, cuenta=?, deuda_inicial=?, deuda_inicial_usd=?, activo=1 WHERE id=?", (tv, plc, nom, ced, tel, eml, bco_xl, cta_xl, d_bs, d_usd, ex_r["id"]))
+                        cur.execute("UPDATE usuarios SET tipo_vehiculo=?, subtipo_vehiculo=?, marca_vehiculo=?, modelo_vehiculo=?, placa_vehiculo=?, nombre=?, cedula=?, telefono=?, email=?, banco=?, cuenta=?, deuda_inicial=?, deuda_inicial_usd=?, activo=1 WHERE id=?", (tv, sub_xl, mrc_xl, mod_xl, plc, nom, ced, tel, eml, bco_xl, cta_xl, d_bs, d_usd, ex_r["id"]))
                         conn.commit(); recalcular_saldo_usuario(ex_r["id"]); upd += 1
                     elif ex_r: om += 1
                     else:
-                        cur.execute("INSERT INTO usuarios (puesto,tipo_vehiculo,placa_vehiculo,nombre,cedula,telefono,email,banco,cuenta,clave,deuda_inicial,deuda_inicial_usd,saldo,saldo_usd,activo) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,1)", (pst, tv, plc, nom, ced, tel, eml, bco_xl, cta_xl, cdef, d_bs, d_usd, d_bs, d_usd))
+                        cur.execute("INSERT INTO usuarios (puesto,tipo_vehiculo,subtipo_vehiculo,marca_vehiculo,modelo_vehiculo,placa_vehiculo,nombre,cedula,telefono,email,banco,cuenta,clave,deuda_inicial,deuda_inicial_usd,saldo,saldo_usd,activo) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1)", (pst, tv, sub_xl, mrc_xl, mod_xl, plc, nom, ced, tel, eml, bco_xl, cta_xl, cdef, d_bs, d_usd, d_bs, d_usd))
                         ins += 1
                 conn.commit(); conn.close(); limpiar_caches()
                 st.success(f"Importacion lista: {ins} nuevos, {upd} actualizados, {om} omitidos."); st.rerun()
@@ -2451,6 +2469,9 @@ elif st.session_state.rol == "admin":
 
             for u in ulista:
                 u["tipo_vehiculo"] = u.get("tipo_vehiculo") or "Carro"
+                u["subtipo_vehiculo"] = u.get("subtipo_vehiculo") or ""
+                u["marca_vehiculo"] = u.get("marca_vehiculo") or ""
+                u["modelo_vehiculo"] = u.get("modelo_vehiculo") or ""
                 u["placa_vehiculo"] = u.get("placa_vehiculo") or ""
                 u["banco"] = u.get("banco") or ""
                 u["cuenta"] = u.get("cuenta") or ""
@@ -2464,11 +2485,11 @@ elif st.session_state.rol == "admin":
             elif ord_u == "Saldo USD (Mayor a menor)":
                 ulista = sorted(ulista, key=lambda x: float(x.get("saldo_usd") or 0), reverse=True)
 
-            filt = [u for u in ulista if (ft == "Todos" or u["tipo_vehiculo"] == ft) and (not bq or bq in u["puesto"].lower() or bq in u["nombre"].lower() or bq in str(u.get("cedula", "")).lower() or bq in str(u.get("placa_vehiculo", "")).lower())]
+            filt = [u for u in ulista if (ft == "Todos" or u["tipo_vehiculo"] == ft) and (not bq or bq in u["puesto"].lower() or bq in u["nombre"].lower() or bq in str(u.get("cedula", "")).lower() or bq in str(u.get("placa_vehiculo", "")).lower() or bq in str(u.get("marca_vehiculo", "")).lower() or bq in str(u.get("modelo_vehiculo", "")).lower() or bq in str(u.get("subtipo_vehiculo", "")).lower())]
             if filt:
                 df_u_show = pd.DataFrame(filt).copy()
                 df_u_show["puesto"] = df_u_show["puesto"].apply(lambda v: str(v).strip().zfill(3) if str(v).strip().isdigit() else str(v).strip())
-                cols_u = ["puesto", "tipo_vehiculo", "placa_vehiculo", "nombre", "cedula", "telefono", "email", "banco", "cuenta", "deuda_inicial", "deuda_inicial_usd", "saldo", "saldo_usd"]
+                cols_u = ["puesto", "tipo_vehiculo", "subtipo_vehiculo", "marca_vehiculo", "modelo_vehiculo", "placa_vehiculo", "nombre", "cedula", "telefono", "email", "banco", "cuenta", "deuda_inicial", "deuda_inicial_usd", "saldo", "saldo_usd"]
                 st.dataframe(df_u_show[cols_u], use_container_width=True, hide_index=True)
             ops = {f"{(str(u['puesto']).strip().zfill(3) if str(u['puesto']).strip().isdigit() else u['puesto'])} ({u['tipo_vehiculo']}) - {u['nombre']}": u for u in ulista}
             ued = ops[st.selectbox("Editar Puesto", list(ops.keys()))]
@@ -2479,7 +2500,11 @@ elif st.session_state.rol == "admin":
                     epst = e0.text_input("Puesto", value=ued["puesto"]).strip().upper()
                     enom = e1.text_input("Nombre", value=ued["nombre"])
                     etv = e2.selectbox("Vehiculo", TIPOS_VEHICULO, index=TIPOS_VEHICULO.index(ued["tipo_vehiculo"]))
-                    eplc = e2b.text_input("Placa / Nro. Vehiculo o Moto", value=ued.get("placa_vehiculo", "")).strip().upper()
+                    esub = e2b.selectbox("Sub-clasificacion", SUBTIPOS_VEHICULO, index=SUBTIPOS_VEHICULO.index(ued.get("subtipo_vehiculo") or "") if (ued.get("subtipo_vehiculo") or "") in SUBTIPOS_VEHICULO else 0)
+                    ev1, ev2, ev3 = st.columns(3)
+                    emarca = ev1.text_input("Marca", value=ued.get("marca_vehiculo", "")).strip().upper()
+                    emodelo = ev2.text_input("Modelo", value=ued.get("modelo_vehiculo", "")).strip().upper()
+                    eplc = ev3.text_input("Placa / Nro. Vehiculo o Moto", value=ued.get("placa_vehiculo", "")).strip().upper()
                     e3, e4, e5 = st.columns(3)
                     eced = e3.text_input("Cedula", value=ued.get("cedula", ""))
                     etel = e4.text_input("Telefono", value=ued.get("telefono", ""))
@@ -2502,9 +2527,9 @@ elif st.session_state.rol == "admin":
                             if existe_p: conn.close(); st.error(f"Ya existe otro registro con el puesto {epst_final}.")
                             else:
                                 if nclave_u.strip():
-                                    conn.execute("UPDATE usuarios SET puesto=?, nombre=?, tipo_vehiculo=?, placa_vehiculo=?, cedula=?, telefono=?, email=?, banco=?, cuenta=?, deuda_inicial=?, deuda_inicial_usd=?, clave=? WHERE id=?", (epst_final, enom.strip(), etv, eplc, eced.strip(), etel.strip(), eem.strip(), ebco, ecta, edbs, edusd, hash_clave(nclave_u), ued["id"]))
+                                    conn.execute("UPDATE usuarios SET puesto=?, nombre=?, tipo_vehiculo=?, subtipo_vehiculo=?, marca_vehiculo=?, modelo_vehiculo=?, placa_vehiculo=?, cedula=?, telefono=?, email=?, banco=?, cuenta=?, deuda_inicial=?, deuda_inicial_usd=?, clave=? WHERE id=?", (epst_final, enom.strip(), etv, esub, emarca, emodelo, eplc, eced.strip(), etel.strip(), eem.strip(), ebco, ecta, edbs, edusd, hash_clave(nclave_u), ued["id"]))
                                 else:
-                                    conn.execute("UPDATE usuarios SET puesto=?, nombre=?, tipo_vehiculo=?, placa_vehiculo=?, cedula=?, telefono=?, email=?, banco=?, cuenta=?, deuda_inicial=?, deuda_inicial_usd=? WHERE id=?", (epst_final, enom.strip(), etv, eplc, eced.strip(), etel.strip(), eem.strip(), ebco, ecta, edbs, edusd, ued["id"]))
+                                    conn.execute("UPDATE usuarios SET puesto=?, nombre=?, tipo_vehiculo=?, subtipo_vehiculo=?, marca_vehiculo=?, modelo_vehiculo=?, placa_vehiculo=?, cedula=?, telefono=?, email=?, banco=?, cuenta=?, deuda_inicial=?, deuda_inicial_usd=? WHERE id=?", (epst_final, enom.strip(), etv, esub, emarca, emodelo, eplc, eced.strip(), etel.strip(), eem.strip(), ebco, ecta, edbs, edusd, ued["id"]))
                                 conn.execute("UPDATE mensualidades SET puesto=? WHERE usuario_id=?", (epst_final, ued["id"]))
                                 conn.execute("UPDATE pagos SET puesto=? WHERE usuario_id=?", (epst_final, ued["id"]))
                                 conn.commit(); conn.close(); recalcular_saldo_usuario(ued["id"]); limpiar_caches(); st.success(f"Puesto {epst_final} actualizado."); st.rerun()
