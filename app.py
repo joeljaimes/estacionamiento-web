@@ -3462,6 +3462,69 @@ elif st.session_state.rol == "admin":
         if st.session_state.get("dev_auth", False):
             m_obj = get_mandante_activo()
             st.divider()
+            with st.expander(f"Respaldo y Restauracion Historica de Base de Datos ({m_obj})"):
+                st.caption("Descargue o restaure data historica de varios anos (puestos, mensualidades, pagos, gastos, nomina y conciliacion).")
+                tablas_bk = ["configuracion", "usuarios", "mensualidades", "pagos", "gastos", "movimientos_bancarios", "empleados", "recibos_nomina", "vacaciones_liquidadas", "prestaciones_liquidadas", "historial_tasas", "feriados_rrhh"]
+                if st.button("1. Preparar Archivo de Respaldo Completo (.xlsx)", key="btn_prep_bk"):
+                    conn_bk = get_conn()
+                    buf_bk = io.BytesIO()
+                    with pd.ExcelWriter(buf_bk, engine="openpyxl") as writer:
+                        for tb_n in tablas_bk:
+                            try:
+                                df_t = leer_df(f"SELECT * FROM {tb_n}", conn_bk)
+                                df_t.to_excel(writer, index=False, sheet_name=tb_n[:31])
+                            except Exception:
+                                pass
+                    conn_bk.close()
+                    st.session_state["bk_excel_bytes"] = buf_bk.getvalue()
+                    st.success("Respaldo completo generado.")
+                if st.session_state.get("bk_excel_bytes"):
+                    st.download_button(
+                        f"Descargar Respaldo Turso {m_obj} (.xlsx)",
+                        st.session_state["bk_excel_bytes"],
+                        f"Respaldo_BD_{m_obj}_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx",
+                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        type="primary",
+                        key="dl_bk_xlsx"
+                    )
+                st.divider()
+                st.markdown("##### 2. Restaurar Datos Historicos desde Respaldo (.xlsx)")
+                up_rest = st.file_uploader("Seleccionar archivo de respaldo (.xlsx)", type=["xlsx"], key="up_rest_xlsx")
+                if up_rest:
+                    xl_obj = pd.ExcelFile(up_rest)
+                    hojas_disp = [h for h in xl_obj.sheet_names if h in tablas_bk]
+                    hojas_sel = st.multiselect("Tablas a restaurar", hojas_disp, default=hojas_disp, key="ms_rest_tablas")
+                    modo_rest = st.radio(
+                        "Modo de restauracion",
+                        ["Anexar / Actualizar sin borrar lo actual (INSERT OR REPLACE)", "Reemplazar tabla completa (Borrar actual y cargar historico)"],
+                        key="rad_modo_rest"
+                    )
+                    chk_rest = st.checkbox(f"Confirmo restaurar {len(hojas_sel)} tabla(s) en el mandante {m_obj}", key="chk_conf_rest")
+                    if st.button("Ejecutar Restauracion Historica", type="primary", disabled=(not chk_rest or not hojas_sel), key="btn_exec_rest"):
+                        conn_r = get_conn()
+                        cur_r = conn_r.cursor()
+                        res_log = []
+                        for tb_r in hojas_sel:
+                            df_r = pd.read_excel(xl_obj, sheet_name=tb_r)
+                            cur_r.execute(f"PRAGMA table_info({tb_r})")
+                            cols_db = [r["name"] for r in cur_r.fetchall()]
+                            cols_ok = [col for col in df_r.columns if col in cols_db]
+                            if not cols_ok:
+                                continue
+                            df_r = df_r[cols_ok].where(pd.notna(df_r[cols_ok]), None)
+                            if modo_rest.startswith("Reemplazar"):
+                                cur_r.execute(f"DELETE FROM {tb_r}")
+                            ph = ",".join(["?"] * len(cols_ok))
+                            col_str = ",".join(cols_ok)
+                            sql_ins = f"INSERT OR REPLACE INTO {tb_r} ({col_str}) VALUES ({ph})"
+                            for row_vals in df_r.itertuples(index=False, name=None):
+                                cur_r.execute(sql_ins, row_vals)
+                            res_log.append(f"{tb_r}: {len(df_r)} regs")
+                        conn_r.commit()
+                        conn_r.close()
+                        limpiar_caches()
+                        st.success("Restauracion completada: " + " | ".join(res_log))
+                        st.rerun()
             with st.expander(f"Consola Tecnica - Reinicio de Mandante ({m_obj})"):
                 st.warning(f"Mandante activo: **{m_obj}**. Esta operacion elimina los registros transaccionales de {m_obj}.")
                 modo_reset = st.radio("Alcance:", ["Conservar Puestos/Usuarios y Configuracion (Saldos en 0)", "Limpieza Completa (Borrar tambien puestos/usuarios)"])
