@@ -1745,9 +1745,13 @@ elif st.session_state.rol == "usuario":
         limpiar_caches(); st.rerun()
     usr = dict(u_row)
 
-    sec_u = st.sidebar.radio("Menu Usuario", ["Estado de Cuenta", "Reportar Pago", "Pagos y Recibos", "Relacion de Deudas (Todos los Puestos)", "Estado de Resultado", "Mis Datos"])
+    sec_u = st.selectbox("Menu Usuario", ["Estado de Cuenta", "Reportar Pago", "Pagos y Recibos", "Relacion de Deudas (Todos los Puestos)", "Estado de Resultado", "Mis Datos"])
     if sec_u not in ("Relacion de Deudas (Todos los Puestos)", "Estado de Resultado"):
         st.subheader(f"Bienvenido, {usr['nombre']} — Puesto {usr['puesto']} ({usr.get('tipo_vehiculo') or 'Carro'})")
+    if st.button("Cerrar Sesion", key="btn_cerrar_top_u"):
+        st.session_state.rol = None
+        st.session_state.usuario_actual = None
+        st.rerun()
         c1, c2, c3, c4 = st.columns(4)
         c1.metric("Deuda Inicial (Bs.)", f"Bs. {float(usr.get('deuda_inicial', 0)):,.2f}")
         c2.metric("Deuda Inicial (USD)", f"$ {float(usr.get('deuda_inicial_usd', 0)):,.2f}")
@@ -1981,6 +1985,9 @@ elif st.session_state.rol == "usuario":
                 conn.commit(); conn.close(); limpiar_caches(); st.success("Datos actualizados.")
 
 elif st.session_state.rol == "admin":
+    if st.button("Cerrar Sesion", key="btn_cerrar_top_a"):
+        st.session_state.rol = None
+        st.rerun()
     info_lic = evaluar_estado_licencia(cfg)
     lic_suspendida = (info_lic["estado"] == "Suspendida")
 
@@ -2036,7 +2043,7 @@ elif st.session_state.rol == "admin":
         </style>
         """, unsafe_allow_html=True)
 
-    sec_a = st.sidebar.radio("Modulos Administracion", ["Resumen y Reportes","Tasa BCV","Tarifas Carros y Motos","Puestos y Usuarios","Facturacion y Deudas","Validacion de Pagos","Gastos y Egresos","Nomina y RRHH","Estado de Resultado","Conciliacion Bancaria","Configuracion"])
+    sec_a = st.selectbox("Modulos Administracion", ["Resumen y Reportes","Tasa BCV","Tarifas Carros y Motos","Puestos y Usuarios","Facturacion y Deudas","Validacion de Pagos","Gastos y Egresos","Nomina y RRHH","Estado de Resultado","Conciliacion Bancaria","Configuracion"])
 
     if sec_a == "Resumen y Reportes":
         res_u_list = cached_query(_mandante=get_mandante_activo(), sql="SELECT puesto, COALESCE(tipo_vehiculo,'Carro') AS tv, nombre, cedula, telefono, email, deuda_inicial_usd, saldo, saldo_usd FROM usuarios WHERE activo=1 ORDER BY saldo_usd DESC, puesto ASC")
