@@ -774,7 +774,7 @@ def generar_relacion_deudas_pdf(df_deudas, tot_puestos, tot_carros, tot_motos, t
     buf.seek(0)
     return buf.getvalue()
 
-def generar_estado_resultado_pdf(etiqueta_per, t_ing_bs, t_ing_usd, t_egr_bs, t_egr_usd, ing_df, egr_df, cfg):
+def generar_estado_resultado_pdf(etiqueta_per, t_ing_bs, t_ing_usd, t_egr_bs, t_egr_usd, ing_df, egr_df, cfg, s_ini_bs=None, s_ini_usd=None):
     buf = io.BytesIO()
     c = canvas.Canvas(buf, pagesize=letter)
     w, h = letter
@@ -799,13 +799,21 @@ def generar_estado_resultado_pdf(etiqueta_per, t_ing_bs, t_ing_usd, t_egr_bs, t_
     c.line(50, y - 4, w - 50, y - 4)
     y -= 24
     res_bs, res_usd = round(t_ing_bs - t_egr_bs, 2), round(t_ing_usd - t_egr_usd, 2)
-    filas = [
+    filas = []
+    if s_ini_bs is not None and s_ini_usd is not None:
+        filas.append(("SALDO ANTERIOR (MES PREVIO)", f"Bs. {float(s_ini_bs):,.2f}", f"$ {float(s_ini_usd):,.2f}"))
+    filas.extend([
         ("(+) TOTAL INGRESOS DEL PERIODO", f"Bs. {t_ing_bs:,.2f}", f"$ {t_ing_usd:,.2f}"),
         ("(-) TOTAL EGRESOS DEL PERIODO", f"Bs. -{t_egr_bs:,.2f}", f"$ -{t_egr_usd:,.2f}"),
-        ("(=) RESULTADO NETO (SUPERAVIT / DEFICIT)", f"Bs. {res_bs:,.2f}", f"$ {res_usd:,.2f}")
-    ]
+        ("(=) RESULTADO NETO DEL PERIODO", f"Bs. {res_bs:,.2f}", f"$ {res_usd:,.2f}")
+    ])
+    if s_ini_bs is not None and s_ini_usd is not None:
+        s_fin_bs = round(float(s_ini_bs) + res_bs, 2)
+        s_fin_usd = round(float(s_ini_usd) + res_usd, 2)
+        filas.append(("(=) SALDO FINAL ACUMULADO", f"Bs. {s_fin_bs:,.2f}", f"$ {s_fin_usd:,.2f}"))
     for idx_f, (lbl, vbs, vusd) in enumerate(filas):
-        c.setFont("Helvetica-Bold" if idx_f == 2 else "Helvetica", 10)
+        es_dest = ("RESULTADO NETO" in lbl or "SALDO FINAL" in lbl or "SALDO ANTERIOR" in lbl)
+        c.setFont("Helvetica-Bold" if es_dest else "Helvetica", 10)
         c.drawString(55, y, lbl)
         c.drawRightString(w - 165, y, vbs)
         c.drawRightString(w - 55, y, vusd)
@@ -1069,12 +1077,44 @@ def render_estado_resultado_ui(cfg, key_pref="usr"):
     t_egr_bs = round(float(egr_f["monto"].sum()), 2) if not egr_f.empty else 0.0
     t_egr_usd = round(float(egr_f["monto_usd"].sum()), 2) if not egr_f.empty else 0.0
     res_bs, res_usd = round(t_ing_bs - t_egr_bs, 2), round(t_ing_usd - t_egr_usd, 2)
-    r1, r2, r3 = st.columns(3)
-    r1.metric("Total Ingresos", f"$ {t_ing_usd:,.2f}", f"Bs. {t_ing_bs:,.2f}")
-    r2.metric("Total Egresos", f"$ {t_egr_usd:,.2f}", f"Bs. {t_egr_bs:,.2f}")
-    r3.metric("Resultado Neto", f"$ {res_usd:,.2f}", f"Bs. {res_bs:,.2f}")
-    df_er = pd.DataFrame([{"Partida": "(+) INGRESOS DEL PERIODO", "Movs": len(ing_f), "Total Bs.": t_ing_bs, "Total USD": t_ing_usd}, {"Partida": "(-) EGRESOS DEL PERIODO", "Movs": len(egr_f), "Total Bs.": -t_egr_bs, "Total USD": -t_egr_usd}, {"Partida": "(=) RESULTADO NETO", "Movs": len(ing_f)+len(egr_f), "Total Bs.": res_bs, "Total USD": res_usd}])
-    st.dataframe(df_er.style.apply(lambda r: ["font-weight: bold; background-color: #f0f4f8" if any(k in str(v).upper() for k in ("INGRESOS DEL PERIODO", "EGRESOS DEL PERIODO", "RESULTADO NETO", "TOTAL")) else "" for v in r], axis=1).format({col: "{:,.2f}" for col in df_er.select_dtypes(include="number").columns if "Mov" not in col}), use_container_width=True, hide_index=True)
+    s_ini_bs, s_ini_usd = None, None
+    if vista == "Mensual":
+        ym_sel = int(anio_s) * 100 + int(mes_s)
+        ing_prev = df_ing[df_ing["anio"].notna() & df_ing["mes"].notna() & ((df_ing["anio"] * 100 + df_ing["mes"]) < ym_sel)] if not df_ing.empty else pd.DataFrame()
+        egr_prev = df_egr[df_egr["anio"].notna() & df_egr["mes"].notna() & ((df_egr["anio"] * 100 + df_egr["mes"]) < ym_sel)] if not df_egr.empty else pd.DataFrame()
+        prev_i_bs = float(ing_prev["monto"].sum()) if not ing_prev.empty else 0.0
+        prev_i_usd = float(ing_prev["monto_usd"].sum()) if not ing_prev.empty else 0.0
+        prev_e_bs = float(egr_prev["monto"].sum()) if not egr_prev.empty else 0.0
+        prev_e_usd = float(egr_prev["monto_usd"].sum()) if not egr_prev.empty else 0.0
+        s_ini_bs = round(prev_i_bs - prev_e_bs, 2)
+        s_ini_usd = round(prev_i_usd - prev_e_usd, 2)
+        s_fin_bs = round(s_ini_bs + res_bs, 2)
+        s_fin_usd = round(s_ini_usd + res_usd, 2)
+        r0, r1, r2, r3, r4 = st.columns(5)
+        r0.metric("Saldo Mes Anterior", f"$ {s_ini_usd:,.2f}", f"Bs. {s_ini_bs:,.2f}")
+        r1.metric("Ingresos del Mes", f"$ {t_ing_usd:,.2f}", f"Bs. {t_ing_bs:,.2f}")
+        r2.metric("Egresos del Mes", f"$ {t_egr_usd:,.2f}", f"Bs. {t_egr_bs:,.2f}")
+        r3.metric("Resultado del Mes", f"$ {res_usd:,.2f}", f"Bs. {res_bs:,.2f}")
+        r4.metric("Saldo Final Acumulado", f"$ {s_fin_usd:,.2f}", f"Bs. {s_fin_bs:,.2f}")
+        filas_er = [
+            {"Partida": "SALDO ANTERIOR (MES PREVIO)", "Movs": len(ing_prev) + len(egr_prev), "Total Bs.": s_ini_bs, "Total USD": s_ini_usd},
+            {"Partida": "(+) INGRESOS DEL PERIODO", "Movs": len(ing_f), "Total Bs.": t_ing_bs, "Total USD": t_ing_usd},
+            {"Partida": "(-) EGRESOS DEL PERIODO", "Movs": len(egr_f), "Total Bs.": -t_egr_bs, "Total USD": -t_egr_usd},
+            {"Partida": "(=) RESULTADO NETO DEL MES", "Movs": len(ing_f) + len(egr_f), "Total Bs.": res_bs, "Total USD": res_usd},
+            {"Partida": "(=) SALDO FINAL ACUMULADO", "Movs": len(ing_prev) + len(egr_prev) + len(ing_f) + len(egr_f), "Total Bs.": s_fin_bs, "Total USD": s_fin_usd}
+        ]
+    else:
+        r1, r2, r3 = st.columns(3)
+        r1.metric("Total Ingresos", f"$ {t_ing_usd:,.2f}", f"Bs. {t_ing_bs:,.2f}")
+        r2.metric("Total Egresos", f"$ {t_egr_usd:,.2f}", f"Bs. {t_egr_bs:,.2f}")
+        r3.metric("Resultado Neto", f"$ {res_usd:,.2f}", f"Bs. {res_bs:,.2f}")
+        filas_er = [
+            {"Partida": "(+) INGRESOS DEL PERIODO", "Movs": len(ing_f), "Total Bs.": t_ing_bs, "Total USD": t_ing_usd},
+            {"Partida": "(-) EGRESOS DEL PERIODO", "Movs": len(egr_f), "Total Bs.": -t_egr_bs, "Total USD": -t_egr_usd},
+            {"Partida": "(=) RESULTADO NETO", "Movs": len(ing_f) + len(egr_f), "Total Bs.": res_bs, "Total USD": res_usd}
+        ]
+    df_er = pd.DataFrame(filas_er)
+    st.dataframe(df_er.style.apply(lambda r: ["font-weight: bold; background-color: #f0f4f8" if any(k in str(v).upper() for k in ("SALDO ANTERIOR", "INGRESOS DEL PERIODO", "EGRESOS DEL PERIODO", "RESULTADO NETO", "SALDO FINAL", "TOTAL")) else "" for v in r], axis=1).format({col: "{:,.2f}" for col in df_er.select_dtypes(include="number").columns if "Mov" not in col}), use_container_width=True, hide_index=True)
     st.subheader(f"Detalle de Ingresos — Total: Bs. {t_ing_bs:,.2f} ($ {t_ing_usd:,.2f})")
     if not ing_f.empty:
         ing_f["fecha_fmt"] = ing_f["fecha_pago"].apply(fmt_fecha)
@@ -1096,7 +1136,7 @@ def render_estado_resultado_ui(cfg, key_pref="usr"):
         df_egr_show = pd.DataFrame()
         st.info("Sin egresos en este periodo.")
     dl1, dl2 = st.columns(2)
-    dl1.download_button("Descargar Relacion Contable (PDF)", generar_estado_resultado_pdf(etiqueta_per, t_ing_bs, t_ing_usd, t_egr_bs, t_egr_usd, ing_f, egr_f, cfg), f"Relacion_Contable_{anio_s}_{key_pref}.pdf", "application/pdf", key=f"dl_pdf_er_{key_pref}")
+    dl1.download_button("Descargar Relacion Contable (PDF)", generar_estado_resultado_pdf(etiqueta_per, t_ing_bs, t_ing_usd, t_egr_bs, t_egr_usd, ing_f, egr_f, cfg, s_ini_bs, s_ini_usd), f"Relacion_Contable_{anio_s}_{key_pref}.pdf", "application/pdf", key=f"dl_pdf_er_{key_pref}")
     buf_xl = io.BytesIO()
     with pd.ExcelWriter(buf_xl, engine="openpyxl") as w:
         df_er.to_excel(w, index=False, sheet_name="Resumen")
