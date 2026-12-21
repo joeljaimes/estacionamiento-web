@@ -28,7 +28,16 @@ st.set_page_config(
 )
 st.markdown("""
 <style>
-header[data-testid="stHeader"] { background: transparent !important; }
+header[data-testid="stHeader"] { background: transparent !important; pointer-events: none !important; }
+button[data-testid="stExpandSidebarButton"], button[kind="headerNoPadding"], div[data-testid="stSidebarCollapsedControl"] button {
+    pointer-events: auto !important;
+    visibility: visible !important;
+    display: flex !important;
+    background-color: #0F4C81 !important;
+    color: #FFFFFF !important;
+    border-radius: 6px !important;
+    margin: 6px !important;
+}
 #MainMenu, footer,
 div[data-testid="stToolbar"],
 div[data-testid="stDecoration"],
