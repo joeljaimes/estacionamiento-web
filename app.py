@@ -1716,6 +1716,26 @@ if st.session_state.rol is None:
                     st.rerun()
                 else:
                     st.error("Puesto o clave incorrecta.")
+    elif _es_dev:
+        with st.form("form_mov_dev_adm"):
+            st.markdown("#### Acceso Desarrollador y Gerencia (Renovacion de Licencias)")
+            dev_mov = st.text_input("Credencial Tecnica (DEV_MASTER_PASS)", type="password")
+            ap_mov = st.text_input("Clave de Administrador", type="password")
+            if st.form_submit_button("Ingresar como Desarrollador y Admin", type="primary", use_container_width=True):
+                master_ok = False
+                try:
+                    m_sec = str(st.secrets.get("DEV_MASTER_PASS", "")).strip()
+                    master_ok = bool(m_sec) and hmac.compare_digest(dev_mov.strip(), m_sec)
+                except Exception:
+                    master_ok = False
+                if master_ok and verificar_clave(ap_mov, cfg.get("admin_pass", "admin123")):
+                    st.session_state.dev_auth = True
+                    st.session_state.rol = "admin"
+                    st.rerun()
+                elif not master_ok:
+                    st.error("Credencial tecnica incorrecta.")
+                else:
+                    st.error("Clave de administrador incorrecta.")
     elif _es_ger:
         with st.form("form_mov_adm"):
             st.markdown("#### Acceso Administrativo (Gerencia)")
@@ -1726,8 +1746,6 @@ if st.session_state.rol is None:
                     st.rerun()
                 else:
                     st.error("Clave de administrador incorrecta.")
-    else:
-        st.info("Inicie sesion en el panel izquierdo (boton >> arriba a la izquierda) para validar acceso tecnico.")
     c1, c2 = st.columns(2)
     c1.subheader("Datos Bancarios")
     c1.write(f"**Banco:** {cfg.get('banco_receptor', '')}")
