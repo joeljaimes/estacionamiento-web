@@ -1892,7 +1892,7 @@ elif st.session_state.rol == "usuario":
 
     sec_u = st.selectbox("Menu Usuario", ["Estado de Cuenta", "Reportar Pago", "Pagos y Recibos", "Relacion de Deudas (Todos los Puestos)", "Estado de Resultado", "Mis Datos"])
     if sec_u not in ("Relacion de Deudas (Todos los Puestos)", "Estado de Resultado"):
-        st.subheader(f"Bienvenido, {usr['nombre']} — Puesto {usr['puesto']} ({usr.get('tipo_vehiculo') or 'Carro'})")
+        st.subheader(f"¡Hola, {usr['nombre']}! — Puesto {usr['puesto']} ({usr.get('tipo_vehiculo') or 'Carro'})")
     if st.button("Cerrar Sesion", key="btn_cerrar_top_u"):
         st.session_state.rol = None
         st.session_state.usuario_actual = None
