@@ -1,4 +1,4 @@
-import streamlit as st
+﻿import streamlit as st
 try:
     import libsql_experimental as libsql
 except ImportError:
@@ -1472,12 +1472,48 @@ def generar_recibo_prestaciones_pdf(liq, cfg):
     c.showPage(); c.save(); buf.seek(0)
     return buf.getvalue()
 
+def _enviar_via_gmail_smtp(dest, asunto, html, pdf_bytes=None, pdf_nom="recibo.pdf"):
+    try:
+        g_user = str(st.secrets.get("GMAIL_USER", "")).strip()
+        g_pass = str(st.secrets.get("GMAIL_APP_PASS", "")).replace(" ", "").strip()
+    except Exception:
+        return None, ""
+
+    if not (g_user and g_pass):
+        return None, ""
+
+    try:
+        msg = MIMEMultipart()
+        msg["From"] = f"Administracion Estacionamiento <{g_user}>"
+        msg["To"] = dest.strip()
+        msg["Subject"] = asunto
+        msg.attach(MIMEText(html, "html", "utf-8"))
+
+        if pdf_bytes:
+            part = MIMEBase("application", "pdf")
+            part.set_payload(pdf_bytes)
+            encoders.encode_base64(part)
+            part.add_header("Content-Disposition", f'attachment; filename="{pdf_nom}"')
+            msg.attach(part)
+
+        with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=15) as server:
+            server.login(g_user, g_pass)
+            server.send_message(msg)
+        return True, "Correo enviado via Gmail."
+    except Exception as e:
+        return False, f"Error Gmail SMTP: {e}"
+
 def enviar_correo(dest, asunto, html, cfg, pdf_bytes=None, pdf_nom="recibo.pdf"):
-    key = (cfg.get("resend_api_key") or "").strip()
-    if not key:
-        return False, "Sin API Key Resend configurada."
     if not dest or "@" not in dest:
         return False, "Usuario sin correo valido."
+
+    ok_g, msg_g = _enviar_via_gmail_smtp(dest, asunto, html, pdf_bytes, pdf_nom)
+    if ok_g is True:
+        return True, msg_g
+
+    key = (cfg.get("resend_api_key") or "").strip()
+    if not key:
+        return False, msg_g or "Sin Gmail ni API Key Resend configurada."
 
     payload = {
         "from": (cfg.get("resend_remitente") or "onboarding@resend.dev").strip(),
@@ -1496,16 +1532,17 @@ def enviar_correo(dest, asunto, html, cfg, pdf_bytes=None, pdf_nom="recibo.pdf")
 
     try:
         r = requests.post(
-            "https://api.resend.com/emails",
+            "https://resend.com",
             headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
             json=payload,
             timeout=15
         )
         if r.status_code in (200, 201):
-            return True, "Correo enviado."
+            return True, "Correo enviado (Resend)."
         return False, f"Error ({r.status_code}): {r.text}"
     except Exception as e:
         return False, f"Error conexion: {e}"
+
 
 
 def aprobar_pago(pid, cfg):
