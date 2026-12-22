@@ -1501,7 +1501,7 @@ def _enviar_via_gmail_smtp(dest, asunto, html, pdf_bytes=None, pdf_nom="recibo.p
             part.add_header("Content-Disposition", f'attachment; filename="{pdf_nom}"')
             msg.attach(part)
 
-        with smtplib.SMTP("https://gmail.com", 587, timeout=15) as server:
+        with smtplib.SMTP("smtp.gmail.com", 587, timeout=15) as server:
             server.ehlo()
             server.starttls()
             server.ehlo()
@@ -1542,7 +1542,7 @@ def enviar_correo(dest, asunto, html, cfg, pdf_bytes=None, pdf_nom="recibo.pdf")
 
     try:
         r = requests.post(
-            "https://resend.com/emails",
+            "https://api.resend.com/emails",
             headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
             json=payload,
             timeout=15
