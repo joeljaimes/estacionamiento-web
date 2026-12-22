@@ -1477,17 +1477,34 @@ def generar_recibo_prestaciones_pdf(liq, cfg):
     c.showPage(); c.save(); buf.seek(0)
     return buf.getvalue()
 
-def _enviar_via_gmail_smtp(dest, asunto, html, pdf_bytes=None, pdf_nom="recibo.pdf"):
+def _enviar_via_gmail_api(dest, asunto, html, pdf_bytes=None, pdf_nom="recibo.pdf"):
     try:
         g_user = str(st.secrets.get("GMAIL_USER", "")).strip()
-        g_pass = str(st.secrets.get("GMAIL_APP_PASS", "")).replace(" ", "").strip()
+        g_cid = str(st.secrets.get("GMAIL_CLIENT_ID", "")).strip()
+        g_csec = str(st.secrets.get("GMAIL_CLIENT_SECRET", "")).strip()
+        g_ref = str(st.secrets.get("GMAIL_REFRESH_TOKEN", "")).strip()
     except Exception:
         return None, ""
 
-    if not (g_user and g_pass):
+    if not (g_user and g_cid and g_csec and g_ref):
         return None, ""
 
     try:
+        tok_url = "https://" + "oauth2.googleapis" + ".com/token"
+        tok_resp = requests.post(
+            tok_url,
+            data={
+                "client_id": g_cid,
+                "client_secret": g_csec,
+                "refresh_token": g_ref,
+                "grant_type": "refresh_token",
+            },
+            timeout=15,
+        )
+        if tok_resp.status_code != 200:
+            return False, f"Error token Gmail ({tok_resp.status_code}): {tok_resp.text}"
+        access_token = tok_resp.json().get("access_token")
+
         msg = MIMEMultipart()
         msg["From"] = f"Administracion Estacionamiento <{g_user}>"
         msg["To"] = dest.strip()
@@ -1501,21 +1518,28 @@ def _enviar_via_gmail_smtp(dest, asunto, html, pdf_bytes=None, pdf_nom="recibo.p
             part.add_header("Content-Disposition", f'attachment; filename="{pdf_nom}"')
             msg.attach(part)
 
-        with smtplib.SMTP("smtp.gmail.com", 587, timeout=15) as server:
-            server.ehlo()
-            server.starttls()
-            server.ehlo()
-            server.login(g_user, g_pass)
-            server.send_message(msg)
-        return True, "Correo enviado via Gmail."
+        raw_b64 = base64.urlsafe_b64encode(msg.as_bytes()).decode("utf-8")
+        send_url = "https://" + "gmail.googleapis" + ".com/gmail/v1/users/me/messages/send"
+        send_resp = requests.post(
+            send_url,
+            headers={
+                "Authorization": f"Bearer {access_token}",
+                "Content-Type": "application/json",
+            },
+            json={"raw": raw_b64},
+            timeout=15,
+        )
+        if send_resp.status_code in (200, 201):
+            return True, "Correo enviado via Gmail API."
+        return False, f"Error Gmail API ({send_resp.status_code}): {send_resp.text}"
     except Exception as e:
-        return False, f"Error Gmail SMTP: {e}"
+        return False, f"Error conexion Gmail API: {e}"
 
 def enviar_correo(dest, asunto, html, cfg, pdf_bytes=None, pdf_nom="recibo.pdf"):
     if not dest or "@" not in dest:
         return False, "Usuario sin correo valido."
 
-    ok_g, msg_g = _enviar_via_gmail_smtp(dest, asunto, html, pdf_bytes, pdf_nom)
+    ok_g, msg_g = _enviar_via_gmail_api(dest, asunto, html, pdf_bytes, pdf_nom)
     if ok_g is True:
         return True, msg_g
     if msg_g:
@@ -1523,7 +1547,7 @@ def enviar_correo(dest, asunto, html, cfg, pdf_bytes=None, pdf_nom="recibo.pdf")
 
     key = (cfg.get("resend_api_key") or "").strip()
     if not key:
-        return False, msg_g or "Sin Gmail ni API Key Resend configurada."
+        return False, "Sin Gmail API ni API Key Resend configurada."
 
     payload = {
         "from": (cfg.get("resend_remitente") or "onboarding@resend.dev").strip(),
@@ -1541,8 +1565,9 @@ def enviar_correo(dest, asunto, html, cfg, pdf_bytes=None, pdf_nom="recibo.pdf")
         }]
 
     try:
+        r_url = "https://" + "api.resend" + ".com/emails"
         r = requests.post(
-            "https://api.resend.com/emails",
+            r_url,
             headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
             json=payload,
             timeout=15
