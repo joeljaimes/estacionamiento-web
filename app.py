@@ -1845,24 +1845,21 @@ if st.session_state.rol is None:
                     st.error("Puesto o clave incorrecta.")
     elif _es_dev:
         with st.form("form_mov_dev_adm"):
-            st.markdown("#### Acceso Desarrollador y Gerencia (Renovacion de Licencias)")
-            dev_mov = st.text_input("Credencial Tecnica (DEV_MASTER_PASS)", type="password")
-            ap_mov = st.text_input("Clave de Administrador", type="password")
-            if st.form_submit_button("Ingresar como Desarrollador y Admin", type="primary", use_container_width=True):
+            st.markdown("#### Acceso Tecnico Desarrollador (Soporte y Licencias)")
+            dev_mov = st.text_input("Credencial Tecnica Maestra", type="password")
+            if st.form_submit_button("Ingresar como Desarrollador", type="primary", use_container_width=True):
                 master_ok = False
                 try:
                     m_sec = str(st.secrets.get("DEV_MASTER_PASS", "")).strip()
                     master_ok = bool(m_sec) and hmac.compare_digest(dev_mov.strip(), m_sec)
                 except Exception:
                     master_ok = False
-                if master_ok and verificar_clave(ap_mov, cfg.get("admin_pass", "admin123")):
+                if master_ok:
                     st.session_state.dev_auth = True
                     st.session_state.rol = "admin"
                     st.rerun()
-                elif not master_ok:
-                    st.error("Credencial tecnica incorrecta.")
                 else:
-                    st.error("Clave de administrador incorrecta.")
+                    st.error("Credencial tecnica incorrecta.")
     elif _es_ger:
         with st.form("form_mov_adm"):
             st.markdown("#### Acceso Administrativo (Gerencia)")
@@ -3531,36 +3528,36 @@ elif st.session_state.rol == "admin":
             else:
                 st.error(msg)
 
-        if st.session_state.get("dev_auth", False):
-            m_obj = get_mandante_activo()
-            st.divider()
-            with st.expander(f"Respaldo y Restauracion Historica de Base de Datos ({m_obj})"):
-                st.caption("Descargue o restaure data historica de varios anos (puestos, mensualidades, pagos, gastos, nomina y conciliacion).")
-                tablas_bk = ["configuracion", "usuarios", "mensualidades", "pagos", "gastos", "movimientos_bancarios", "empleados", "recibos_nomina", "vacaciones_liquidadas", "prestaciones_liquidadas", "historial_tasas", "feriados_rrhh"]
-                if st.button("1. Preparar Archivo de Respaldo Completo (.xlsx)", key="btn_prep_bk"):
-                    conn_bk = get_conn()
-                    buf_bk = io.BytesIO()
-                    with pd.ExcelWriter(buf_bk, engine="openpyxl") as writer:
-                        for tb_n in tablas_bk:
-                            try:
-                                df_t = leer_df(f"SELECT * FROM {tb_n}", conn_bk)
-                                df_t.to_excel(writer, index=False, sheet_name=tb_n[:31])
-                            except Exception:
-                                pass
-                    conn_bk.close()
-                    st.session_state["bk_excel_bytes"] = buf_bk.getvalue()
-                    st.success("Respaldo completo generado.")
-                if st.session_state.get("bk_excel_bytes"):
-                    st.download_button(
-                        f"Descargar Respaldo Turso {m_obj} (.xlsx)",
-                        st.session_state["bk_excel_bytes"],
-                        f"Respaldo_BD_{m_obj}_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx",
-                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                        type="primary",
-                        key="dl_bk_xlsx"
-                    )
+        m_obj = get_mandante_activo()
+        st.divider()
+        with st.expander(f"Copia de Seguridad y Respaldo de Datos ({m_obj})"):
+            st.caption("Descargue una copia completa de los datos actuales en Excel (puestos, mensualidades, pagos, gastos, nomina y conciliacion).")
+            tablas_bk = ["configuracion", "usuarios", "mensualidades", "pagos", "gastos", "movimientos_bancarios", "empleados", "recibos_nomina", "vacaciones_liquidadas", "prestaciones_liquidadas", "historial_tasas", "feriados_rrhh"]
+            if st.button("1. Preparar Copia de Seguridad (.xlsx)", key="btn_prep_bk"):
+                conn_bk = get_conn()
+                buf_bk = io.BytesIO()
+                with pd.ExcelWriter(buf_bk, engine="openpyxl") as writer:
+                    for tb_n in tablas_bk:
+                        try:
+                            df_t = leer_df(f"SELECT * FROM {tb_n}", conn_bk)
+                            df_t.to_excel(writer, index=False, sheet_name=tb_n[:31])
+                        except Exception:
+                            pass
+                conn_bk.close()
+                st.session_state["bk_excel_bytes"] = buf_bk.getvalue()
+                st.success("Copia de seguridad generada.")
+            if st.session_state.get("bk_excel_bytes"):
+                st.download_button(
+                    f"Descargar Copia de Seguridad {m_obj} (.xlsx)",
+                    st.session_state["bk_excel_bytes"],
+                    f"Respaldo_BD_{m_obj}_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx",
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    type="primary",
+                    key="dl_bk_xlsx"
+                )
+            if st.session_state.get("dev_auth", False):
                 st.divider()
-                st.markdown("##### 2. Restaurar Datos Historicos desde Respaldo (.xlsx)")
+                st.markdown("##### 2. Restaurar Datos Historicos desde Respaldo (.xlsx) [Solo Desarrollador]")
                 up_rest = st.file_uploader("Seleccionar archivo de respaldo (.xlsx)", type=["xlsx"], key="up_rest_xlsx")
                 if up_rest:
                     xl_obj = pd.ExcelFile(up_rest)
