@@ -3594,6 +3594,7 @@ elif st.session_state.rol == "admin":
                         limpiar_caches()
                         st.success("Restauracion completada: " + " | ".join(res_log))
                         st.rerun()
+        if st.session_state.get("dev_auth", False):
             with st.expander(f"Consola Tecnica - Reinicio de Mandante ({m_obj})"):
                 st.warning(f"Mandante activo: **{m_obj}**. Esta operacion elimina los registros transaccionales de {m_obj}.")
                 modo_reset = st.radio("Alcance:", ["Conservar Puestos/Usuarios y Configuracion (Saldos en 0)", "Limpieza Completa (Borrar tambien puestos/usuarios)"])
