@@ -1,4 +1,4 @@
-﻿import streamlit as st
+import streamlit as st
 try:
     import libsql_experimental as libsql
 except ImportError:
@@ -19,6 +19,11 @@ from datetime import datetime
 from reportlab.lib.pagesizes import letter
 from reportlab.pdfgen import canvas
 from reportlab.lib import colors
+import smtplib
+from email.mime.multipart import MIMEMultipart
+from email.mime.text import MIMEText
+from email.mime.base import MIMEBase
+from email import encoders
 
 st.set_page_config(
     page_title="Gestion de Estacionamiento ERP",
@@ -1510,6 +1515,8 @@ def enviar_correo(dest, asunto, html, cfg, pdf_bytes=None, pdf_nom="recibo.pdf")
     ok_g, msg_g = _enviar_via_gmail_smtp(dest, asunto, html, pdf_bytes, pdf_nom)
     if ok_g is True:
         return True, msg_g
+    if msg_g:
+        return False, msg_g
 
     key = (cfg.get("resend_api_key") or "").strip()
     if not key:
@@ -1532,7 +1539,7 @@ def enviar_correo(dest, asunto, html, cfg, pdf_bytes=None, pdf_nom="recibo.pdf")
 
     try:
         r = requests.post(
-            "https://resend.com",
+            "https://api.https://resend.com",
             headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
             json=payload,
             timeout=15
