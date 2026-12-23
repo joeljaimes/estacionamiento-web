@@ -794,6 +794,63 @@ def generar_relacion_deudas_pdf(df_deudas, tot_puestos, tot_carros, tot_motos, t
     buf.seek(0)
     return buf.getvalue()
 
+def generar_calcomanias_qr_pdf(lista_usuarios):
+    from reportlab.graphics.barcode import qr
+    from reportlab.graphics.shapes import Drawing
+    from reportlab.graphics import renderPDF
+
+    buf = io.BytesIO()
+    c = canvas.Canvas(buf, pagesize=letter)
+    w, h = letter
+
+    cols, rows = 2, 3
+    card_w, card_h = 230, 205
+    margin_x = (w - (cols * card_w + 36)) / 2.0
+    margin_y = 50
+
+    for idx, u in enumerate(lista_usuarios):
+        pos_en_pag = idx % (cols * rows)
+        if idx > 0 and pos_en_pag == 0:
+            c.showPage()
+
+        col_i = pos_en_pag % cols
+        row_i = pos_en_pag // cols
+
+        x = margin_x + col_i * (card_w + 36)
+        y = h - margin_y - (row_i + 1) * card_h - row_i * 18
+
+        puesto_fmt = str(u.get("puesto") or "").strip().upper()
+        if puesto_fmt.isdigit():
+            puesto_fmt = puesto_fmt.zfill(3)
+        placa = str(u.get("placa_vehiculo") or "SIN PLACA").strip().upper()
+        nombre = str(u.get("nombre") or "").strip().upper()
+
+        c.setStrokeColor(colors.gray)
+        c.setDash(3, 3)
+        c.rect(x, y, card_w, card_h, fill=0, stroke=1)
+        c.setDash()
+
+        c.setFillColor(colors.black)
+        c.setFont("Helvetica-Bold", 18)
+        c.drawCentredString(x + card_w / 2.0, y + card_h - 28, f"PUESTO {puesto_fmt}")
+
+        qr_contenido = (
+            f"PUESTO: {puesto_fmt}\n"
+            f"PLACA: {placa}\n"
+            f"USUARIO: {nombre}"
+        )
+        qr_w = qr.QrCodeWidget(qr_contenido)
+        b = qr_w.getBounds()
+        qw, qh = b[2] - b[0], b[3] - b[1]
+        qr_size = 152.0
+        d = Drawing(qr_size, qr_size, transform=[qr_size / qw, 0, 0, qr_size / qh, 0, 0])
+        d.add(qr_w)
+        renderPDF.draw(d, c, x + (card_w - qr_size) / 2.0, y + 14)
+
+    c.save()
+    buf.seek(0)
+    return buf.getvalue()
+
 def generar_estado_resultado_pdf(etiqueta_per, t_ing_bs, t_ing_usd, t_egr_bs, t_egr_usd, ing_df, egr_df, cfg, s_ini_bs=None, s_ini_usd=None):
     buf = io.BytesIO()
     c = canvas.Canvas(buf, pagesize=letter)
@@ -2532,6 +2589,51 @@ elif st.session_state.rol == "admin":
                         limpiar_caches()
                         st.success(f"Se eliminaron {len(ids_del)} puesto(s) correctamente.")
                         st.rerun()
+
+        if st.session_state.get("dev_auth", False):
+            with st.expander("5. Generador de Codigos QR para Ventanilla (Exclusivo Desarrollador)", expanded=False):
+                st.caption("Imprime etiquetas discretas (solo Nro. de Puesto visible). Al escanear el QR muestra Puesto, Placa y Usuario.")
+                u_qr_all = cached_query(
+                    _mandante=get_mandante_activo(),
+                    sql="SELECT id, puesto, COALESCE(tipo_vehiculo,'Carro') AS tipo_vehiculo, placa_vehiculo, nombre FROM usuarios WHERE activo=1 ORDER BY puesto ASC"
+                )
+                if u_qr_all:
+                    def _ord_qr(item):
+                        es_m = 1 if str(item.get("tipo_vehiculo", "Carro")).strip() == "Moto" else 0
+                        digs = "".join(ch for ch in str(item.get("puesto", "")) if ch.isdigit())
+                        return (es_m, int(digs) if digs else 999999, str(item.get("puesto", "")))
+
+                    u_qr_all = sorted(u_qr_all, key=_ord_qr)
+                    q1, q2 = st.columns([1.2, 2])
+                    filtro_tv_qr = q1.selectbox("Filtrar por Vehiculo", ["Todos", "Carro", "Moto"], key="dev_qr_tv")
+                    u_qr_filt = [u for u in u_qr_all if filtro_tv_qr == "Todos" or u["tipo_vehiculo"] == filtro_tv_qr]
+
+                    ops_qr = {
+                        f"{(str(u['puesto']).strip().zfill(3) if str(u['puesto']).strip().isdigit() else u['puesto'])} | Placa: {u.get('placa_vehiculo') or 'S/P'} | {u['nombre']}": u
+                        for u in u_qr_filt
+                    }
+                    sel_todos_qr = q2.checkbox(f"Seleccionar todos los filtrados ({len(ops_qr)})", value=False, key="dev_qr_all_chk")
+                    sel_qr_keys = st.multiselect(
+                        "Seleccione los puestos a imprimir",
+                        options=list(ops_qr.keys()),
+                        default=list(ops_qr.keys()) if sel_todos_qr else [],
+                        key="dev_qr_ms"
+                    )
+
+                    if sel_qr_keys:
+                        lista_sel_qr = [ops_qr[k] for k in sel_qr_keys]
+                        st.info(f"Listo para descargar **{len(lista_sel_qr)}** codigo(s) QR (6 etiquetas por hoja carta).")
+                        pdf_qr_bytes = generar_calcomanias_qr_pdf(lista_sel_qr)
+                        st.download_button(
+                            label=f"Descargar Codigos QR en PDF ({len(lista_sel_qr)} puestos)",
+                            data=pdf_qr_bytes,
+                            file_name=f"QR_Ventanilla_{datetime.now().strftime('%Y%m%d_%H%M')}.pdf",
+                            mime="application/pdf",
+                            type="primary",
+                            key="btn_dl_qr_veh"
+                        )
+                else:
+                    st.info("No hay puestos activos registrados.")
 
         fc1, fc2, fc3 = st.columns([2, 1, 1.2])
         bq = fc1.text_input("Buscar puesto, nombre o cedula").strip().lower()
