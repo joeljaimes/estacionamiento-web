@@ -794,19 +794,48 @@ def generar_relacion_deudas_pdf(df_deudas, tot_puestos, tot_carros, tot_motos, t
     buf.seek(0)
     return buf.getvalue()
 
-def generar_calcomanias_qr_pdf(lista_usuarios):
+def generar_calcomanias_qr_pdf(lista_usuarios, logo_b64=""):
     from reportlab.graphics.barcode import qr
     from reportlab.graphics.shapes import Drawing
     from reportlab.graphics import renderPDF
+    from reportlab.lib.utils import ImageReader
+    from PIL import Image, ImageChops
+
+    logo_reader = None
+    logo_draw_w, logo_draw_h = 0.0, 0.0
+    if logo_b64:
+        try:
+            raw_img = Image.open(io.BytesIO(base64.b64decode(logo_b64))).convert("RGBA")
+            fondo = Image.new("RGBA", raw_img.size, (255, 255, 255, 255))
+            comp = Image.alpha_composite(fondo, raw_img).convert("RGB")
+            # Recorta automaticamente solo la parte superior (el escudo) dejando fuera el texto inferior
+            w_img, h_img = comp.size
+            escudo_crop = comp.crop((0, 0, w_img, int(h_img * 0.65)))
+            bg = Image.new("RGB", escudo_crop.size, (255, 255, 255))
+            diff = ImageChops.difference(escudo_crop, bg)
+            bbox = diff.getbbox()
+            if bbox:
+                escudo_crop = escudo_crop.crop(bbox)
+            img_buf = io.BytesIO()
+            escudo_crop.save(img_buf, format="PNG")
+            img_buf.seek(0)
+            logo_reader = ImageReader(img_buf)
+            logo_draw_h = 34.0
+            logo_draw_w = logo_draw_h * (escudo_crop.width / float(max(escudo_crop.height, 1)))
+            if logo_draw_w > 55.0:
+                logo_draw_w = 55.0
+                logo_draw_h = logo_draw_w * (escudo_crop.height / float(max(escudo_crop.width, 1)))
+        except Exception:
+            logo_reader = None
 
     buf = io.BytesIO()
     c = canvas.Canvas(buf, pagesize=letter)
     w, h = letter
 
     cols, rows = 2, 3
-    card_w, card_h = 230, 205
+    card_w, card_h = 230, 212
     margin_x = (w - (cols * card_w + 36)) / 2.0
-    margin_y = 50
+    margin_y = 44
 
     for idx, u in enumerate(lista_usuarios):
         pos_en_pag = idx % (cols * rows)
@@ -817,7 +846,7 @@ def generar_calcomanias_qr_pdf(lista_usuarios):
         row_i = pos_en_pag // cols
 
         x = margin_x + col_i * (card_w + 36)
-        y = h - margin_y - (row_i + 1) * card_h - row_i * 18
+        y = h - margin_y - (row_i + 1) * card_h - row_i * 15
 
         puesto_fmt = str(u.get("puesto") or "").strip().upper()
         if puesto_fmt.isdigit():
@@ -830,9 +859,25 @@ def generar_calcomanias_qr_pdf(lista_usuarios):
         c.rect(x, y, card_w, card_h, fill=0, stroke=1)
         c.setDash()
 
+        if logo_reader:
+            c.drawImage(
+                logo_reader,
+                x + (card_w - logo_draw_w) / 2.0,
+                y + card_h - logo_draw_h - 8,
+                width=logo_draw_w,
+                height=logo_draw_h,
+                preserveAspectRatio=True,
+                mask="auto"
+            )
+            y_texto = y + card_h - logo_draw_h - 27
+            qr_size = 132.0
+        else:
+            y_texto = y + card_h - 28
+            qr_size = 152.0
+
         c.setFillColor(colors.black)
-        c.setFont("Helvetica-Bold", 18)
-        c.drawCentredString(x + card_w / 2.0, y + card_h - 28, f"PUESTO {puesto_fmt}")
+        c.setFont("Helvetica-Bold", 16 if logo_reader else 18)
+        c.drawCentredString(x + card_w / 2.0, y_texto, f"PUESTO {puesto_fmt}")
 
         qr_contenido = (
             f"PUESTO: {puesto_fmt}\n"
@@ -842,10 +887,9 @@ def generar_calcomanias_qr_pdf(lista_usuarios):
         qr_w = qr.QrCodeWidget(qr_contenido)
         b = qr_w.getBounds()
         qw, qh = b[2] - b[0], b[3] - b[1]
-        qr_size = 152.0
         d = Drawing(qr_size, qr_size, transform=[qr_size / qw, 0, 0, qr_size / qh, 0, 0])
         d.add(qr_w)
-        renderPDF.draw(d, c, x + (card_w - qr_size) / 2.0, y + 14)
+        renderPDF.draw(d, c, x + (card_w - qr_size) / 2.0, y + 10)
 
     c.save()
     buf.seek(0)
@@ -2635,7 +2679,7 @@ elif st.session_state.rol == "admin":
                     if sel_qr_keys:
                         lista_sel_qr = [ops_qr[k] for k in sel_qr_keys]
                         st.info(f"Listo para descargar **{len(lista_sel_qr)}** codigo(s) QR (6 etiquetas por hoja carta).")
-                        pdf_qr_bytes = generar_calcomanias_qr_pdf(lista_sel_qr)
+                        pdf_qr_bytes = generar_calcomanias_qr_pdf(lista_sel_qr, cfg.get("logo_base64", ""))
                         st.download_button(
                             label=f"Descargar Codigos QR en PDF ({len(lista_sel_qr)} puestos)",
                             data=pdf_qr_bytes,
