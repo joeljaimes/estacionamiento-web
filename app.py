@@ -2629,7 +2629,7 @@ elif st.session_state.rol == "admin":
                         "Seleccione los puestos a imprimir",
                         options=keys_qr,
                         default=def_qr,
-                        key="dev_qr_ms"
+                        key=f"dev_qr_ms_{filtro_tv_qr}_{lote_sel}_{sel_todos_qr}"
                     )
 
                     if sel_qr_keys:
