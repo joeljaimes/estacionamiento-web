@@ -2604,7 +2604,7 @@ elif st.session_state.rol == "admin":
                         return (es_m, int(digs) if digs else 999999, str(item.get("puesto", "")))
 
                     u_qr_all = sorted(u_qr_all, key=_ord_qr)
-                    q1, q2 = st.columns([1.2, 2])
+                    q1, q2, q3 = st.columns([1.1, 1.5, 1.2])
                     filtro_tv_qr = q1.selectbox("Filtrar por Vehiculo", ["Todos", "Carro", "Moto"], key="dev_qr_tv")
                     u_qr_filt = [u for u in u_qr_all if filtro_tv_qr == "Todos" or u["tipo_vehiculo"] == filtro_tv_qr]
 
@@ -2612,11 +2612,23 @@ elif st.session_state.rol == "admin":
                         f"{(str(u['puesto']).strip().zfill(3) if str(u['puesto']).strip().isdigit() else u['puesto'])} | Placa: {u.get('placa_vehiculo') or 'S/P'} | {u['nombre']}": u
                         for u in u_qr_filt
                     }
-                    sel_todos_qr = q2.checkbox(f"Seleccionar todos los filtrados ({len(ops_qr)})", value=False, key="dev_qr_all_chk")
+                    keys_qr = list(ops_qr.keys())
+
+                    lotes_qr = {"Manual / Todos": []}
+                    for i in range(0, len(keys_qr), 6):
+                        grupo = keys_qr[i:i+6]
+                        p_ini = grupo[0].split(" | ")[0]
+                        p_fin = grupo[-1].split(" | ")[0]
+                        lotes_qr[f"Hoja {(i//6)+1} (Puestos {p_ini} al {p_fin})"] = grupo
+
+                    lote_sel = q2.selectbox("Seleccionar lote de 6 (1 hoja)", list(lotes_qr.keys()), key="dev_qr_lote")
+                    sel_todos_qr = q3.checkbox(f"Todos ({len(keys_qr)})", value=False, key="dev_qr_all_chk")
+
+                    def_qr = keys_qr if sel_todos_qr else lotes_qr.get(lote_sel, [])
                     sel_qr_keys = st.multiselect(
                         "Seleccione los puestos a imprimir",
-                        options=list(ops_qr.keys()),
-                        default=list(ops_qr.keys()) if sel_todos_qr else [],
+                        options=keys_qr,
+                        default=def_qr,
                         key="dev_qr_ms"
                     )
 
